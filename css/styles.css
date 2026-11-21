@@ -1,4 +1,4 @@
-/* LifeSKED — navy dark by default; light and auto themes via [data-theme]. */
+/* UnFukt — navy dark by default; light and auto themes via [data-theme]. */
 :root, [data-theme="dark"] {
   --bg: #0b1530; --bg2: #0e1a3a; --card: #13224a; --card2: #1a2c5c; --text: #e8edf7; --muted: #93a3c4; --line: #22356a;
   --accent: #4f8cff; --accent-ink: #fff;
@@ -130,10 +130,19 @@ main > h2.section:first-child { margin-top: 4px; }
 .hint { font-size: 12px; color: var(--muted); margin: 4px 0 10px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .grid2.icon-name { grid-template-columns: 76px 1fr; }
-#taskForm:not([data-type="meter"]):not([data-type="hybrid"]) .only-meter { display: none; }
-#taskForm[data-type="meter"] .only-time, #taskForm[data-type="one_time"] .only-time { display: none; }
-#taskForm:not([data-type="one_time"]) .only-once { display: none; }
-#taskForm[data-type="meter"] .grid2:has(> .only-time:only-child) { display: none; }
+/* task form: show only the fields for the chosen schedule type */
+#taskForm .only-meter, #taskForm .only-time, #taskForm .only-start, #taskForm .only-once, #taskForm .only-weekdays, #taskForm .only-nweekly, #taskForm .only-months, #taskForm .only-routine { display: none; }
+#taskForm[data-type="meter"] .only-meter, #taskForm[data-type="hybrid"] .only-meter { display: block; }
+#taskForm[data-type="time"] .only-time, #taskForm[data-type="hybrid"] .only-time { display: grid; }
+#taskForm[data-type="time"] .only-start, #taskForm[data-type="hybrid"] .only-start, #taskForm[data-type="daily"] .only-start,
+#taskForm[data-type="weekdays"] .only-start, #taskForm[data-type="nweekly"] .only-start, #taskForm[data-type="months"] .only-start,
+#taskForm[data-type="one_time"] .only-once, #taskForm[data-type="weekdays"] .only-weekdays, #taskForm[data-type="months"] .only-months { display: block; }
+#taskForm[data-type="nweekly"] .only-nweekly, #taskForm[data-type="daily"] .only-routine, #taskForm[data-type="weekdays"] .only-routine, #taskForm[data-type="nweekly"] .only-routine { display: grid; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { position: relative; }
+.chip input { position: absolute; opacity: 0; inset: 0; }
+.chip span { display: inline-block; min-width: 46px; text-align: center; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); font-size: 14px; font-weight: 600; color: var(--muted); }
+.chip input:checked + span { background: var(--accent); border-color: var(--accent); color: #fff; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 7px 14px; padding: 14px; font-size: 14px; margin: 0; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; text-align: right; font-weight: 600; }
 .proc { padding: 12px 14px; font-size: 14px; white-space: pre-wrap; }
@@ -149,3 +158,24 @@ main > h2.section:first-child { margin-top: 4px; }
 .settings-row { display: flex; justify-content: space-between; align-items: center; padding: 13px 14px; border-bottom: 1px solid var(--line); gap: 10px; }
 .settings-row:last-child { border-bottom: 0; }
 .settings-row input { width: 72px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card2); text-align: center; }
+
+/* Today checklist */
+.tabbar .tab { font-size: 10.5px; }
+.today-h { margin: 2px 4px 12px; }
+.big-date { font-size: 26px; font-weight: 800; letter-spacing: -.02em; }
+.progs { padding: 12px 14px 6px; display: grid; gap: 10px; }
+.prog-l { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.prog .meterbar { height: 7px; margin-top: 5px; }
+.today-card .crow:first-of-type { border-top: 1px solid var(--line); }
+.crow { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.crow:last-child { border-bottom: 0; }
+.crow .main { flex: 1; min-width: 0; cursor: pointer; }
+.crow .title { font-weight: 600; font-size: 15px; line-height: 1.25; }
+.crow .sub { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crow.done .title { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }
+.cbox { flex: none; width: 30px; height: 30px; border-radius: 9px; border: 2px solid var(--line); background: var(--card2); color: #fff; font-weight: 900; font-size: 16px; display: grid; place-items: center; padding: 0; }
+.crow.done .cbox { background: var(--green); border-color: var(--green); color: #0b1530; }
+.streak { font-size: 12px; color: var(--muted); flex: none; }
+.missed { font-size: 11px; color: var(--yellow); opacity: .8; flex: none; }
+.lead2 { margin: -2px 4px 8px; }
+.more { display: block; width: 100%; border: 0; border-top: 1px solid var(--line); background: none; color: var(--accent); font-weight: 600; font-size: 14px; padding: 11px; }

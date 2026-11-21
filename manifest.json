@@ -1,7 +1,7 @@
 {
-  "name": "LifeSKED",
-  "short_name": "LifeSKED",
-  "description": "Asset-centric life maintenance tracking, SKED-style: vehicles, home, health, pets, bills.",
+  "name": "UnFukt",
+  "short_name": "UnFukt",
+  "description": "SKED-style maintenance tracking for life: vehicles, home, health, Daxter, bills, and the daily routine.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

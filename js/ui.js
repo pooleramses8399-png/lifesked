@@ -1,4 +1,4 @@
-/* LifeSKED UI layer: pure HTML renderers. Reads app state via the ctx passed in. */
+/* UnFukt UI layer: pure HTML renderers. Reads app state via the ctx passed in. */
 (function (root) {
   'use strict';
   const D = root.LSData;
@@ -22,6 +22,8 @@
     if (r.daysLeft == null) return '—';
     const d = r.daysLeft;
     if (d === 0) return 'Due today';
+    if (d === 1 && D.isRule && r.reason === 'rule') return 'Tomorrow';
+    if (r.reason === 'rule' && d > 1 && d < 7) return 'Due ' + WD[D.parseISO(r.nextDue).getDay()];
     if (d > 0) return d <= 60 ? 'Due in ' + d + 'd' : 'Due ' + fmt(r.nextDue);
     return -d + 'd overdue';
   }
@@ -48,23 +50,77 @@
   const legend = () => '<div class="legend"><span><i class="dot green"></i>Current</span><span><i class="dot soon"></i>Due soon</span><span><i class="dot yellow"></i>Overdue</span><span><i class="dot red"></i>Way overdue</span><span><i class="dot baseline"></i>Needs baseline</span></div>';
   const card = (rows, empty) => '<div class="card">' + (rows.length ? rows.join('') : '<div class="empty">' + empty + '</div>') + '</div>';
 
+  /** Which tasks count toward the SKED-style dashboard (daily routine items live on the Today tab). */
+  const tracked = t => !D.isDaily(t);
+  const isRoutineKind = t => D.isRule(t) && t.schedule.type !== 'months';
+
+  /** Today's checklist model shared by the dashboard card and the Today tab. */
+  function todayModel(ctx) {
+    const today = D.todayISO(), s = ctx.state;
+    const live = t => { const a = ctx.assetOf(t); return !(a && (a.status === 'laid_up' || a.status === 'retired')); };
+    const routine = s.tasks.filter(t => live(t) && t.routine && t.routine.slot && (D.isDaily(t) || D.scheduledOn(t, today)) && (!t.startDate || t.startDate <= today));
+    const order = (a, b) => (a.routine.order || 0) - (b.routine.order || 0) || a.title.localeCompare(b.title);
+    const am = routine.filter(t => t.routine.slot === 'am').sort(order), pm = routine.filter(t => t.routine.slot === 'pm').sort(order);
+    const doneToday = t => (t.history || []).some(h => h.date === today);
+    const chores = s.tasks.filter(t => live(t) && isRoutineKind(t) && !(t.routine && t.routine.slot) && D.scheduledOn(t, today));
+    const missed = ctx.sortUrgent(s.tasks.filter(t => live(t) && isRoutineKind(t) && ['yellow', 'red'].includes(ctx.statusOf(t).status) && !chores.includes(t) && !routine.includes(t)));
+    return { today, am, pm, chores, missed, doneToday };
+  }
+  function checkRow(ctx, t, m) {
+    const a = ctx.assetOf(t) || {}, done = m.doneToday(t), st = D.isDaily(t) ? D.dailyStats(t, m.today) : null;
+    let meta = '';
+    if (st && st.streak >= 2) meta = '<span class="streak" title="' + st.streak + '-day streak">🔥' + st.streak + '</span>';
+    else if (st && st.missed && st.window) meta = '<span class="missed" title="Missed ' + st.missed + ' of the last ' + st.window + ' days">' + st.missed + '/' + st.window + ' missed</span>';
+    return '<div class="crow' + (done ? ' done' : '') + '"><button class="cbox" data-toggle="' + t.id + '" aria-pressed="' + done + '" aria-label="' + (done ? 'Uncheck ' : 'Check off ') + esc(t.title) + '">' + (done ? '✓' : '') + '</button>' +
+      '<div class="main" data-open="' + t.id + '"><div class="title">' + esc(t.title) + '</div>' + (t.description ? '<div class="sub">' + esc(t.description) + '</div>' : '<div class="sub">' + esc(a.icon + ' ' + a.name) + '</div>') + '</div>' + meta + '</div>';
+  }
+  const prog = (label, list, m) => { const n = list.filter(m.doneToday).length, pct = list.length ? Math.round(100 * n / list.length) : 0;
+    return '<div class="prog"><div class="prog-l"><span>' + label + '</span><span>' + n + '/' + list.length + '</span></div><div class="meterbar ' + (n === list.length && n ? 'green' : 'soon') + '"><i style="width:' + pct + '%"></i></div></div>'; };
+
+  function todayCard(ctx) {
+    const m = todayModel(ctx);
+    if (!m.am.length && !m.pm.length && !m.chores.length) return '';
+    const chores = m.chores.slice().sort((a, b) => m.doneToday(a) - m.doneToday(b));
+    return '<h2 class="section">Today <span><button class="btn small" data-tabgo="today">Open checklist ›</button></span></h2><div class="card today-card">' +
+      '<div class="progs">' + (m.am.length ? prog('AM routine', m.am, m) : '') + (m.pm.length ? prog('PM routine', m.pm, m) : '') + '</div>' +
+      chores.map(t => checkRow(ctx, t, m)).join('') + '</div>';
+  }
+
   function dashboard(ctx) {
-    const s = ctx.state, all = s.tasks.map(t => ({ t, r: ctx.statusOf(t) }));
+    const s = ctx.state, all = s.tasks.filter(tracked).map(t => ({ t, r: ctx.statusOf(t) }));
     const cnt = k => all.filter(x => x.r.status === k).length;
-    const pick = ks => ctx.sortUrgent(all.filter(x => ks.includes(x.r.status)).map(x => x.t));
-    const overdue = pick(['red', 'yellow']), soon = pick(['soon']), base = all.filter(x => x.r.status === 'baseline');
+    const pick = (ks, f) => ctx.sortUrgent(all.filter(x => ks.includes(x.r.status) && (!f || f(x.t))).map(x => x.t));
+    const notRoutine = t => !isRoutineKind(t);
+    const overdue = pick(['red', 'yellow']), soon = pick(['soon'], notRoutine), base = all.filter(x => x.r.status === 'baseline');
     const today = D.todayISO(), horizon = D.addDays(today, 60);
-    const coming = all.filter(x => x.r.status === 'green' && x.r.nextDue && x.r.nextDue <= horizon).sort((a, b) => a.r.nextDue < b.r.nextDue ? -1 : 1).slice(0, 8).map(x => x.t);
+    const coming = all.filter(x => notRoutine(x.t) && x.r.status === 'green' && x.r.nextDue && x.r.nextDue <= horizon).sort((a, b) => a.r.nextDue < b.r.nextDue ? -1 : 1).slice(0, 8).map(x => x.t);
     let h = '<div class="tiles">' +
       '<button class="tile red" data-jump="overdue"><div class="n">' + cnt('red') + '</div><div class="l">Red</div></button>' +
       '<button class="tile yellow" data-jump="overdue"><div class="n">' + cnt('yellow') + '</div><div class="l">Yellow</div></button>' +
       '<button class="tile soon" data-jump="soon"><div class="n">' + cnt('soon') + '</div><div class="l">Due soon</div></button>' +
       '<button class="tile green" data-jump="coming"><div class="n">' + cnt('green') + '</div><div class="l">Current</div></button></div>';
     if (base.length) h += '<button class="banner" data-baseline="1"><span class="big">◎</span><span>' + base.length + ' task' + (base.length > 1 ? 's need' : ' needs') + ' a baseline. Tap to enter when each was last done.</span><span>›</span></button>';
+    h += todayCard(ctx);
     h += '<h2 class="section" id="overdue">Overdue <span>' + overdue.length + '</span></h2>' + card(overdue.map(t => taskCard(ctx, t)), 'Nothing overdue. 👍');
     h += '<h2 class="section" id="soon">Due soon <span>' + soon.length + '</span></h2>' + card(soon.map(t => taskCard(ctx, t)), 'Nothing due in the next ' + esc(s.settings.dueSoonDays) + ' days.');
     h += '<h2 class="section" id="coming">Coming up</h2>' + card(coming.map(t => taskCard(ctx, t, { rightText: fmt(ctx.statusOf(t).nextDue) })), 'Nothing else in the next 60 days.');
     return h + legend();
+  }
+
+  function todayView(ctx) {
+    const m = todayModel(ctx), d = D.parseISO(m.today);
+    const sections = list => { const out = []; let cur = null; for (const t of list) { const sec = t.routine.section || ''; if (sec !== cur) { out.push('<div class="day-h"><span>' + esc(sec) + '</span></div>'); cur = sec; } out.push(checkRow(ctx, t, m)); } return out.join(''); };
+    const yest = D.addDays(m.today, -1);
+    const daily = ctx.state.tasks.filter(t => D.isDaily(t) && (!t.startDate || t.startDate <= yest));
+    const yDone = daily.filter(t => t.history.some(h => h.date === yest)).length;
+    let h = '<div class="today-h"><div class="big-date">' + ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][d.getDay()] + '</div><div class="muted small">' + fmt(m.today, true) + (daily.length ? ' · yesterday ' + yDone + '/' + daily.length + ' routine done' : '') + '</div></div>';
+    h += '<div class="card"><div class="progs">' + prog('AM', m.am, m) + prog('PM', m.pm, m) + (m.chores.length ? prog('Chores', m.chores, m) : '') + '</div></div>';
+    if (m.chores.length) h += '<h2 class="section">Today’s chores</h2><div class="card">' + m.chores.map(t => checkRow(ctx, t, m)).join('') + '</div>';
+    if (m.missed.length) h += '<h2 class="section">Missed — catch up <span>' + m.missed.length + '</span></h2>' + card(m.missed.map(t => taskCard(ctx, t)), '');
+    h += '<h2 class="section">AM · morning</h2><div class="card">' + (m.am.length ? sections(m.am) : '<div class="empty">No AM routine items.</div>') + '</div>';
+    h += '<h2 class="section">PM · evening</h2><div class="card">' + (m.pm.length ? sections(m.pm) : '<div class="empty">No PM routine items.</div>') + '</div>';
+    h += '<p class="small muted center">Checklist resets every day. Tap a box to check off, tap again to undo.</p>';
+    return h;
   }
 
   function assets(ctx) {
@@ -104,10 +160,13 @@
     let h = '<div class="sheet-h"><h3>' + esc(t.title) + '</h3><button class="btn small" data-close="1">Done</button></div>';
     h += '<div class="card"><div class="row ' + r.status + ' flat" data-asset="' + a.id + '"><div class="ico">' + esc(a.icon) + '</div><div class="main"><div class="title">' + esc(a.name) + '</div><div class="sub">' + esc(D.intervalLabel(t, a)) + ' · ' + esc(t.priority) + ' priority</div></div><div class="right"><span class="pill ' + r.status + '">' + D.STATUS_TEXT[r.status] + '</span></div></div></div>';
     const kv = [];
-    if (r.nextDue || D.usesTime(t) || t.schedule.type === 'one_time') kv.push(['Next due', r.nextDue ? fmt(r.nextDue, true) + ' · ' + relText(r, a, 'time') : (r.status === 'done' ? 'Done' : 'Not set')]);
+    kv.push(['Schedule', D.intervalLabel(t, a)]);
+    if (D.isDaily(t)) { const ds = D.dailyStats(t); kv.push(['Today', ds.doneToday ? 'Done ✓' : 'Not yet']); kv.push(['Streak', ds.streak + ' day' + (ds.streak === 1 ? '' : 's')]); if (ds.window) kv.push(['Last 7 days', (ds.window - ds.missed) + '/' + ds.window + ' done']); }
+    else if (r.nextDue || D.usesTime(t) || D.isRule(t) || t.schedule.type === 'one_time') kv.push(['Next due', r.nextDue ? fmt(r.nextDue, true) + ' · ' + relText(r, a, 'time') : (r.status === 'done' ? 'Done' : 'Not set')]);
     if (D.usesMeter(t)) kv.push(['Due at', r.dueMeter != null ? D.fmtNum(r.dueMeter) + ' ' + short(u) + (r.meterLeft != null ? ' · ' + relText(r, a, 'meter') : '') : 'Needs meter baseline']);
     kv.push(['Last completed', t.lastCompletedAt ? fmt(t.lastCompletedAt, true) + (t.lastCompletedMeter != null && D.usesMeter(t) ? ' @ ' + D.fmtNum(t.lastCompletedMeter) + ' ' + short(u) : '') : '—']);
-    if (t.schedule.type !== 'one_time' || true) kv.push(['Grace (yellow)', (D.usesTime(t) || t.schedule.type === 'one_time' ? D.graceDays(t) + ' days' : '') + (D.usesMeter(t) ? (D.usesTime(t) ? ' / ' : '') + D.fmtNum(D.graceMeter(t)) + ' ' + short(u) : '')]);
+    if (D.isRule(t) && !D.isDaily(t)) kv.push(['Grace (yellow)', D.graceDays(t) + ' day' + (D.graceDays(t) === 1 ? '' : 's')]);
+    else if (!D.isDaily(t)) kv.push(['Grace (yellow)', (D.usesTime(t) || t.schedule.type === 'one_time' ? D.graceDays(t) + ' days' : '') + (D.usesMeter(t) ? (D.usesTime(t) ? ' / ' : '') + D.fmtNum(D.graceMeter(t)) + ' ' + short(u) : '')]);
     if (t.estMinutes) kv.push(['Est. time', t.estMinutes + ' min']);
     if (t.estCost) kv.push(['Est. cost', money(t.estCost)]);
     if (t.tools) kv.push(['Tools', t.tools]);
@@ -115,8 +174,8 @@
     if (t.description) h += '<h2 class="section">Description</h2><div class="card"><div class="proc">' + esc(t.description) + '</div></div>';
     const steps = (t.steps || '').split('\n').map(x => x.trim()).filter(Boolean);
     if (steps.length) h += '<h2 class="section">Procedure</h2><div class="card"><ol class="steps">' + steps.map(x => '<li>' + esc(x) + '</li>').join('') + '</ol></div>';
-    h += '<div class="actions">' + (r.status !== 'paused' ? '<button class="btn primary" data-complete="' + t.id + '">✓ Mark complete</button>' : '') + '<button class="btn" data-edittask="' + t.id + '">Edit</button></div>';
-    const hist = t.history.slice().reverse(), total = hist.reduce((s, e) => s + (Number(e.cost) || 0), 0);
+    h += '<div class="actions">' + (r.status === 'paused' ? '' : D.isDaily(t) ? '<button class="btn primary" data-toggle="' + t.id + '">' + (D.dailyStats(t).doneToday ? 'Undo today' : '✓ Done today') + '</button>' : '<button class="btn primary" data-complete="' + t.id + '">✓ Mark complete</button>') + '<button class="btn" data-edittask="' + t.id + '">Edit</button></div>';
+    const hist = t.history.slice().reverse().slice(0, D.isDaily(t) ? 30 : 1e9), total = hist.reduce((s, e) => s + (Number(e.cost) || 0), 0);
     h += '<h2 class="section">History <span>' + hist.length + (total ? ' · ' + money(total) : '') + '</span></h2>' +
       card(hist.map(e => '<div class="hist"><span class="d">' + fmt(e.date, true) + '</span><span class="n">' + [e.meter != null ? D.fmtNum(e.meter) + ' ' + short(u) : '', money(e.cost), e.notes ? esc(e.notes) : ''].filter(Boolean).join(' · ') + '</span><button class="x" data-delhist="' + t.id + '|' + e.id + '" aria-label="Delete entry">×</button></div>'), 'Not completed yet.');
     return h;
@@ -130,13 +189,17 @@
     else if (ui.schedMode === 'month') { from = D.toISO(new Date(a.getFullYear(), a.getMonth(), 1)); to = D.toISO(new Date(a.getFullYear(), a.getMonth() + 1, 0)); label = MONTHS[a.getMonth()] + ' ' + a.getFullYear(); }
     else { from = D.toISO(new Date(a.getFullYear(), a.getMonth(), 1)); to = D.toISO(new Date(a.getFullYear(), a.getMonth() + 3, 0)); label = MON[a.getMonth()] + ' – ' + MON[(a.getMonth() + 2) % 12] + ' ' + D.parseISO(to).getFullYear(); }
     h += '<div class="navrow"><button class="btn" data-nav="-1" aria-label="Previous">‹</button><div class="lbl">' + esc(label) + '</div><div><button class="btn small" data-nav="0">Today</button> <button class="btn" data-nav="1" aria-label="Next">›</button></div></div>';
-    const overdue = ctx.sortUrgent(s.tasks.filter(t => ['red', 'yellow'].includes(ctx.statusOf(t).status)));
-    if (overdue.length) h += '<h2 class="section">Overdue now <span>' + overdue.length + '</span></h2>' + card(overdue.map(t => taskCard(ctx, t)), '');
+    const overdue = ctx.sortUrgent(s.tasks.filter(t => !D.isDaily(t) && ['red', 'yellow'].includes(ctx.statusOf(t).status)));
+    if (overdue.length) {
+      const showAll = ui.showAllOverdue || overdue.length <= 3, list = showAll ? overdue : overdue.slice(0, 3);
+      h += '<h2 class="section">Overdue now <span>' + overdue.length + '</span></h2><div class="card">' + list.map(t => taskCard(ctx, t)).join('') +
+        (overdue.length > 3 ? '<button class="more" data-moreoverdue="1">' + (showAll ? 'Show fewer' : 'Show all ' + overdue.length + ' overdue') + '</button>' : '') + '</div>';
+    }
     const occ = [];
     for (const t of s.tasks) {
       const r = ctx.statusOf(t);
       for (const o of D.occurrences(t, ctx.assetOf(t), from, to, ctx.opts())) {
-        if (o.first && (r.status === 'red' || r.status === 'yellow')) continue;
+        if (r.status === 'red' || r.status === 'yellow') { if (o.first || !D.isRule(t)) continue; } // overdue interval tasks re-plan from their completion, so don't project them
         occ.push({ t, date: o.date, first: o.first });
       }
     }
@@ -144,7 +207,7 @@
     const row = o => o.first ? taskCard(ctx, o.t, { rightText: fmt(o.date) }) : taskCard(ctx, o.t, { future: true, rightText: fmt(o.date), noCheck: true });
     const block = (title, list, hi) => '<div class="card day"><div class="day-h' + (hi ? ' today' : '') + '"><span>' + title + '</span><span>' + (list.length || '') + '</span></div>' + (list.length ? list.map(row).join('') : '<div class="none">—</div>') + '</div>';
     if (ui.schedMode === 'week') {
-      h += '<h2 class="section">Schedule</h2>';
+      h += '<h2 class="section">Schedule <span class="small muted" style="text-transform:none;letter-spacing:0">Daily AM/PM routine is on the Today tab</span></h2>';
       for (let i = 0; i < 7; i++) { const d = D.addDays(from, i); h += block(fmtDay(d) + (d === today ? ' · Today' : ''), occ.filter(o => o.date === d), d === today); }
     } else if (ui.schedMode === 'month') {
       const first = D.parseISO(from), start = new Date(first); start.setDate(1 - first.getDay());
@@ -174,10 +237,12 @@
 
   function history(ctx) {
     const all = [];
-    for (const t of ctx.state.tasks) for (const e of t.history) all.push({ t, e });
+    let routineCount = 0;
+    for (const t of ctx.state.tasks) for (const e of t.history) { if (D.isDaily(t)) { routineCount++; continue; } all.push({ t, e }); }
     all.sort((x, y) => x.e.date < y.e.date ? 1 : x.e.date > y.e.date ? -1 : 0);
     const total = all.reduce((s, x) => s + (Number(x.e.cost) || 0), 0);
     let h = '<h2 class="section">Completions <span>' + all.length + (total ? ' · ' + money(total) : '') + '</span></h2>';
+    if (routineCount) h += '<p class="small muted lead2">' + routineCount + ' daily routine check-off' + (routineCount === 1 ? '' : 's') + ' not listed here (see each item’s streak on the Today tab).</p>';
     let lastMonth = '';
     if (!all.length) return h + card([], 'Nothing completed yet. Tap ✓ on a task to log it.');
     const rows = [];
@@ -202,10 +267,10 @@
       '<div class="settings-row"><div>Export backup<div class="small muted">' + s.assets.length + ' assets · ' + n + ' tasks · ' + hist + ' completions</div></div><button class="btn primary small" id="exportBtn">Export JSON</button></div>' +
       '<div class="settings-row"><div>Import backup<div class="small muted">Replaces data on this device</div></div><button class="btn small" id="importBtn">Import JSON</button></div></div>' +
       '<h2 class="section">Data</h2><div class="card">' +
-      '<div class="settings-row"><div>Add starter set<div class="small muted">Challenger, house, health, Daxter, bills</div></div><button class="btn small" id="starterBtn">Add</button></div>' +
+      '<div class="settings-row"><div>Add starter set<div class="small muted">Challenger, house, health, Daxter, bills (adds a second copy of anything you still have)</div></div><button class="btn small" id="starterBtn">Add</button></div>' +
       '<div class="settings-row"><div>Erase everything</div><button class="btn danger small" id="resetBtn">Erase</button></div></div>' +
-      '<p class="small muted center">Your data stays on this device. Export a backup now and then.<br>LifeSKED v1</p>';
+      '<p class="small muted center">Your data stays on this device. Export a backup now and then.<br>' + D.APP_NAME + ' v' + D.APP_VERSION + '</p>';
   }
 
-  root.LSUI = { esc, fmt, fmtDay, money, short, relText, taskCard, dashboard, assets, assetDetail, taskDetail, schedule, history, settings, group };
+  root.LSUI = { todayView, todayModel, esc, fmt, fmtDay, money, short, relText, taskCard, dashboard, assets, assetDetail, taskDetail, schedule, history, settings, group };
 })(window);

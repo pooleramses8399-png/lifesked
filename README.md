@@ -1,6 +1,6 @@
-# LifeSKED
+# UnFukt
 
-An iPhone home-screen web app (PWA) for life maintenance, modeled on the Navy's SKED 2.0. It's built around assets, not a to-do list. Each asset (car, house, Daxter, teeth, a bill) carries recurring requirements, similar to MRCs. Scheduling is true-interval: the next due date is computed from the **last actual completion**.
+(Formerly LifeSKED. The repo and URL keep the old name.) An iPhone home-screen web app (PWA) for life maintenance, modeled on the Navy's SKED 2.0. It's built around assets, not a to-do list. Each asset (car, house, Daxter, teeth, a bill) carries recurring requirements, similar to MRCs. Scheduling is true-interval: the next due date is computed from the **last actual completion**.
 
 ## Status
 - 🟢 **Current**: on schedule
@@ -11,13 +11,23 @@ An iPhone home-screen web app (PWA) for life maintenance, modeled on the Navy's 
 - ⚪ **Paused**: the asset is Laid Up or Retired
 
 ## Schedule types
-`time` (every N days/weeks/months/years) · `meter` (every N miles/km/hours/cycles) · `hybrid` (whichever comes first) · `one_time`
+- Interval types: `time` (every N days/weeks/months/years), `meter` (every N miles/km/hours/cycles), `hybrid` (whichever comes first), `one_time`
+- Calendar types (v2): `daily` (shows on the Today AM/PM checklist), `weekdays` (weekly on set days, e.g. Mon/Wed/Fri), `nweekly` (every N weeks on a day, with an anchor and a week offset for Week A/B and the 4-week rotation), `months` (due by the end of each listed month, e.g. quarterly)
+
+For calendar types, the next due date is the first scheduled day after the last completion. A completion made a little early (the night before) counts for the upcoming day. Grace is small: 1 day for fixed-day items and 7 for monthly ones. Daily items stay off the dashboard counts and appear on the Today tab, which resets each day.
+
+## Data safety
+- The storage key `lifesked_v1` is unchanged. Migrations are one-time and versioned (`state.migrations`), and dedupe by seed key and title. A copy of the pre-migration data is saved to `lifesked_v1_backup_pre_v2`.
+- Import accepts UnFukt and older LifeSKED backups and runs the same migration.
+
+## Releasing
+Bump `VERSION` in `sw.js`, `APP_VERSION` in `js/data.js`, and the `?v=` query strings in `index.html` and `sw.js`. The new service worker activates right away, reloads open windows, and the app shows an "Updated" toast.
 
 ## Files
 - `index.html`, `css/styles.css`
 - `js/data.js`: scheduling and status logic, seed data, storage (`localStorage` key `lifesked_v1`)
 - `js/ui.js`: renderers. `js/app.js`: state, modals, events
 - `sw.js`, `manifest.json`, `icons/`: offline PWA (`tools/make_icons.py` regenerates the icons)
-- `tests/unit.test.js` (`node tests/unit.test.js`) and `tests/e2e.py` (Playwright with system Chrome; writes `screenshots/`)
+- `tests/unit.test.js` (`node tests/unit.test.js`) and `tests/e2e.py` (Playwright with system Chrome; writes `screenshots/`). Migration tests use a private backup fixture in `tests/fixtures/`, which is git-ignored. They're skipped if the fixture is missing.
 
 It's a static site with relative paths and no backend, so it can be hosted on GitHub Pages as-is.

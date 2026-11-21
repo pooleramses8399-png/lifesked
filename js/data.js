@@ -1,4 +1,4 @@
-/* LifeSKED data layer: dates, true-interval scheduling, status, completion, seed data, storage.
+/* UnFukt data layer: dates, true-interval scheduling, status, completion, seed data, storage.
    Pure logic (no DOM) so it also runs under Node for tests. */
 (function (root) {
   'use strict';
@@ -9,6 +9,7 @@
   const GROUPS = [
     { id: 'vehicles', name: 'Vehicles', icon: '🚗' },
     { id: 'home', name: 'Home Systems', icon: '🏠' },
+    { id: 'housekeeping', name: 'Housekeeping', icon: '🧹' },
     { id: 'appliances', name: 'Appliances', icon: '🧊' },
     { id: 'health', name: 'Health & Personal', icon: '🩺' },
     { id: 'pets', name: 'Pets', icon: '🐈' },
@@ -19,7 +20,11 @@
   const ASSET_STATUS = { active: 'Active', seasonal: 'Seasonal', laid_up: 'Laid Up', retired: 'Retired' };
   const METER_UNITS = ['miles', 'km', 'hours', 'cycles'];
   const PRIORITIES = ['low', 'normal', 'high', 'critical'];
-  const SCHED_TYPES = { time: 'Time', meter: 'Meter', hybrid: 'Hybrid (whichever first)', one_time: 'One-time' };
+  const SCHED_TYPES = { time: 'Time interval', meter: 'Meter', hybrid: 'Hybrid (whichever first)', daily: 'Daily (routine)', weekdays: 'Weekly on set days', nweekly: 'Every N weeks on a day', months: 'In set months', one_time: 'One-time' };
+  const RULE_TYPES = ['daily', 'weekdays', 'nweekly', 'months'];
+  const APP_NAME = 'UnFukt', APP_VERSION = '2.0.0';
+  const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   // ---------- dates ----------
   const pad = n => String(n).padStart(2, '0');
@@ -46,7 +51,12 @@
   const isNum = v => v !== null && v !== undefined && v !== '' && !isNaN(Number(v));
   function intervalDays(t) { return (Number(t.schedule.every) || 1) * (UNIT_DAYS[t.schedule.unit] || 1); }
   /** Default yellow grace = 25% of the time interval, capped at 14 days, min 1. */
-  function defaultGraceDays(t) { return t.schedule.type === 'one_time' ? 7 : Math.max(1, Math.min(14, Math.round(intervalDays(t) * 0.25))); }
+  const RULE_GRACE = { daily: 0, weekdays: 1, nweekly: 1, months: 7 };
+  function defaultGraceDays(t) {
+    const ty = t.schedule.type;
+    if (ty in RULE_GRACE) return RULE_GRACE[ty];
+    return ty === 'one_time' ? 7 : Math.max(1, Math.min(14, Math.round(intervalDays(t) * 0.25)));
+  }
   function graceDays(t) { return isNum(t.graceDays) ? Math.max(0, Number(t.graceDays)) : defaultGraceDays(t); }
   /** Default meter grace = 10% of the meter interval. */
   function defaultGraceMeter(t) { return Math.round((Number(t.schedule.meterEvery) || 0) * 0.10); }
@@ -55,10 +65,73 @@
   function intervalLabel(t, asset) {
     const s = t.schedule, unit = (asset && asset.meter && asset.meter.unit) || 'units';
     const time = () => { const n = Number(s.every) || 1; const names = { day: 'Daily', week: 'Weekly', month: 'Monthly', year: 'Yearly' }; return n === 1 ? names[s.unit] : 'Every ' + n + ' ' + s.unit + 's'; };
-    if (s.type === 'one_time') return 'One-time' + (s.dueDate ? '' : '');
+    if (s.type === 'one_time') return 'One-time';
+    if (s.type === 'daily') return 'Daily' + (t.routine && t.routine.slot ? ' · ' + t.routine.slot.toUpperCase() : '');
+    if (s.type === 'weekdays') { const d = (s.days || []).slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)); return d.length === 7 ? 'Every day' : d.length === 1 ? 'Weekly · ' + WD[d[0]] : d.map(x => WD[x]).join('/'); }
+    if (s.type === 'nweekly') { const n = Number(s.every) || 1, off = Number(s.weekOffset) || 0; const tag = n === 2 ? ' (Week ' + 'AB'[off % 2] + ')' : n > 2 ? ' (Wk ' + (off + 1) + ' of ' + n + ')' : ''; return (n === 2 ? 'Every other ' : n === 1 ? 'Weekly · ' : 'Every ' + n + ' wks · ') + WD[Number(s.day) || 0] + tag; }
+    if (s.type === 'months') { const m = (s.months || []).slice().sort((a, b) => a - b); return (m.length === 4 ? 'Quarterly · ' : m.length === 2 ? 'Semi-annual · ' : m.length === 12 ? 'Monthly · ' : '') + m.map(x => MON3[x]).join('/'); }
     if (s.type === 'time') return time();
     if (s.type === 'meter') return 'Every ' + fmtNum(s.meterEvery) + ' ' + unit;
     return time() + ' or ' + fmtNum(s.meterEvery) + ' ' + unit;
+  }
+
+  // ---------- calendar-rule schedules (daily / weekdays / nweekly / months) ----------
+  const isRule = t => RULE_TYPES.includes(t.schedule.type);
+  const isDaily = t => t.schedule.type === 'daily';
+  const maxISO = (...xs) => xs.filter(Boolean).reduce((a, b) => (a > b ? a : b), '');
+  function mondayOf(iso) { const d = parseISO(iso); const off = (d.getDay() + 6) % 7; d.setDate(d.getDate() - off); return toISO(d); }
+  /** First date >= fromISO that matches the task's calendar rule (null if the rule is empty). */
+  function nextRuleDate(t, fromISO) {
+    const s = t.schedule;
+    if (s.type === 'daily') return fromISO;
+    if (s.type === 'weekdays') {
+      const days = s.days || []; if (!days.length) return null;
+      for (let i = 0; i < 7; i++) { const d = addDays(fromISO, i); if (days.includes(parseISO(d).getDay())) return d; }
+      return null;
+    }
+    if (s.type === 'nweekly') {
+      const n = Math.max(1, Number(s.every) || 1), period = 7 * n;
+      const anchor = mondayOf(s.anchor || fromISO);
+      const first = addDays(anchor, 7 * ((Number(s.weekOffset) || 0) % n) + ((Number(s.day) + 6) % 7));
+      const diff = daysBetween(first, fromISO);
+      const k = Math.ceil(diff / period);
+      return addDays(first, k * period);
+    }
+    if (s.type === 'months') {
+      const ms = s.months || []; if (!ms.length) return null;
+      const f = parseISO(fromISO);
+      for (let i = 0; i < 25; i++) { const d = new Date(f.getFullYear(), f.getMonth() + i + 1, 0); if (ms.includes(d.getMonth())) return toISO(d); }
+      return null;
+    }
+    return null;
+  }
+  /** Earliest date the next occurrence may fall on: day after last completion (or the occurrence it covered), never before startDate. */
+  function ruleBase(t, today) {
+    const done = maxISO(t.lastCompletedAt, t.lastCoveredDue);
+    const b = maxISO(done ? addDays(done, 1) : '', t.startDate);
+    return b || today;
+  }
+  /** Is the task scheduled on this date by its rule (ignoring completion)? */
+  function scheduledOn(t, iso) { return isRule(t) && nextRuleDate(t, iso) === iso && (!t.startDate || iso >= t.startDate); }
+  /** How early a completion still counts for the upcoming occurrence. */
+  function coverWindow(t, dueISO) {
+    const ty = t.schedule.type;
+    if (ty === 'weekdays') return 1;
+    if (ty === 'nweekly') return 3;
+    if (ty === 'months') return parseISO(dueISO).getDate() - 1 + 7;
+    return 0;
+  }
+  /** Daily routine stats: done today, current streak, misses in the last 7 days. */
+  function dailyStats(t, today) {
+    today = today || todayISO();
+    const days = new Set((t.history || []).map(h => h.date));
+    const doneToday = days.has(today);
+    let streak = 0, d = doneToday ? today : addDays(today, -1);
+    while (days.has(d) && streak < 3650) { streak++; d = addDays(d, -1); }
+    const start = t.startDate || (t.history && t.history[0] && t.history[0].date) || today;
+    let missed = 0, window = 0;
+    for (let i = 1; i <= 7; i++) { const x = addDays(today, -i); if (x < start) break; if (t.schedule.type === 'daily' || scheduledOn(t, x)) { window++; if (!days.has(x)) missed++; } }
+    return { doneToday, streak, missed, window };
   }
 
   /**
@@ -74,6 +147,19 @@
     if (asset && (asset.status === 'laid_up' || asset.status === 'retired')) { r.status = 'paused'; return r; }
     const s = t.schedule;
     const st = [];
+    if (s.type === 'daily') {
+      const done = t.lastCompletedAt && t.lastCompletedAt >= today;
+      r.nextDue = done ? addDays(today, 1) : today; r.daysLeft = done ? 1 : 0; r.status = done ? 'green' : 'soon'; r.reason = 'rule';
+      return r;
+    }
+    if (isRule(t)) {
+      r.nextDue = nextRuleDate(t, ruleBase(t, today)); r.reason = 'rule';
+      if (!r.nextDue) { r.status = 'baseline'; return r; }
+      r.daysLeft = daysBetween(today, r.nextDue);
+      const g = graceDays(t), soon = s.type === 'weekdays' ? 0 : s.type === 'nweekly' ? 1 : soonDays;
+      r.status = r.daysLeft < -g ? 'red' : r.daysLeft < 0 ? 'yellow' : r.daysLeft <= soon ? 'soon' : 'green';
+      return r;
+    }
     // time component
     if (s.type === 'one_time') {
       if (t.lastCompletedAt) { r.status = 'done'; return r; }
@@ -109,11 +195,12 @@
   function occurrences(t, asset, from, to, opts) {
     const r = computeStatus(t, asset, opts);
     if (!r.nextDue || r.status === 'paused' || r.status === 'done') return [];
+    if (isDaily(t)) return [];
     const out = []; let d = r.nextDue, i = 0;
-    while (d <= to && i < 500) {
+    while (d && d <= to && i < 500) {
       if (d >= from) out.push({ date: d, first: i === 0 });
       if (t.schedule.type === 'one_time') break;
-      d = addInterval(d, t.schedule.every, t.schedule.unit); i++;
+      d = isRule(t) ? nextRuleDate(t, addDays(d, 1)) : addInterval(d, t.schedule.every, t.schedule.unit); i++;
     }
     return out;
   }
@@ -123,6 +210,11 @@
   /** Mark complete: writes history and sets lastCompletedAt / lastCompletedMeter (from latest entry). */
   function complete(t, asset, entry) {
     const e = { id: uid(), date: entry.date || todayISO(), meter: isNum(entry.meter) ? Number(entry.meter) : null, notes: entry.notes || '', cost: isNum(entry.cost) ? Number(entry.cost) : null };
+    if (isRule(t) && !isDaily(t)) {
+      // an early completion (e.g. Friday's laundry done Thursday night) covers the upcoming occurrence
+      const due = nextRuleDate(t, ruleBase(t, e.date));
+      if (due && due > e.date && daysBetween(e.date, due) <= coverWindow(t, due)) e.covers = due;
+    }
     t.history = t.history || [];
     t.history.push(e);
     recalcFromHistory(t);
@@ -133,6 +225,8 @@
     t.history.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
     const last = t.history[t.history.length - 1];
     t.lastCompletedAt = last ? last.date : null;
+    const cov = t.history.map(h => h.covers).filter(Boolean).sort();
+    t.lastCoveredDue = cov.length ? cov[cov.length - 1] : null;
     const withMeter = t.history.filter(h => h.meter !== null && h.meter !== undefined);
     t.lastCompletedMeter = withMeter.length ? withMeter[withMeter.length - 1].meter : (t.history.length ? t.lastCompletedMeter : null);
   }
@@ -140,6 +234,12 @@
     asset.meter.value = Number(value);
     asset.meter.log = asset.meter.log || [];
     asset.meter.log.push({ date: date || todayISO(), value: Number(value) });
+  }
+  /** Undo a check-off made on a given date (used by the Today checklist). */
+  function uncomplete(t, dateISO) {
+    const i = (t.history || []).map(h => h.date).lastIndexOf(dateISO);
+    if (i < 0) return false;
+    t.history.splice(i, 1); recalcFromHistory(t); return true;
   }
   function worst(list) { let w = null; for (const s of list) if (w === null || RANK[s] > RANK[w]) w = s; return w; }
 
@@ -215,9 +315,156 @@
     return { assets, tasks };
   }
 
+  // ---------- migrations (one-time, versioned, never destructive) ----------
+  const MIGRATION_HOUSEHOLD = '2026-11-household-v1';
+  const normTitle = s => String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
+
+  /** Household Management System (Ramses' PDF), encoded as asset + task specs. */
+  function householdSpec(anchor) {
+    const R = (slot, section, order) => ({ slot, section, order });
+    const daily = { type: 'daily' };
+    const wk = (...days) => ({ type: 'weekdays', days });
+    const nw = (every, day, weekOffset) => ({ type: 'nweekly', every, day, weekOffset, anchor });
+    const mo = (...months) => ({ type: 'months', months });
+    const T6 = { type: 'time', every: 6, unit: 'month' };
+    const HAIR = 'Shake out + lint-roll items before the hamper\nTurn hair-heavy items inside out\nCold water; add ½ cup white vinegar to the rinse\nDon’t overload the drum\nClean lint trap before AND after the load; 3–4 dryer balls\nWipe the door gasket after cat-hair loads; leave door open';
+    const assets = {
+      daxter: { match: ['daxter'], create: { name: 'Daxter', group: 'pets', icon: '🐈', notes: 'Cat.' } },
+      housekeeping: { match: ['housekeeping'], create: { name: 'Housekeeping', group: 'housekeeping', icon: '🧹', notes: 'From the Household Management System: small fixed weekday inputs (10–15 min) so nothing builds up into weekend work. Deep-clean slot is Tue/Thu evenings (the lightest micro-clean days); never stack it with the regular micro-task.' } },
+      laundry: { match: ['laundry'], create: { name: 'Laundry', group: 'housekeeping', icon: '🧺', notes: 'Mon / Wed / Fri, one load each; Wednesday is the linen axis.\n\nLinen rotation:\n• Bed sheets: weekly, Wed (same load as pillowcases)\n• Pillowcases: weekly, Wed\n• Duvet cover: bi-weekly, Wed (Week A)\n• Bath towels: 2×/week, Wed wash · Sat swap\n• Hand towels: every 2–3 days, Wed wash · Sat swap\n• Kitchen towels: every 2–3 days, Wed wash · Sat swap (keep 2 sets stocked)\n\nSaturday towels stage in the hamper and roll into Monday’s clothes load.\n\nCat-hair protocol:\n' + HAIR } },
+      fridge: { match: ['refrigerator', 'fridge'], create: { name: 'Refrigerator', group: 'appliances', icon: '🧊' } },
+      dryer: { match: ['dryer'], create: { name: 'Dryer', group: 'appliances', icon: '🌀' } },
+      washer: { match: ['washer', 'washing machine'], create: { name: 'Washer', group: 'appliances', icon: '🫧', notes: 'Front-loader care for cat-hair loads.' } },
+      purifier: { match: ['air purifier'], create: { name: 'Air purifier', group: 'appliances', icon: '🌬️', notes: 'HEPA + activated carbon, on auto in the room Daxter uses most. Keep 1 spare filter on hand.' } },
+      robovac: { match: ['robot vacuum'], create: { name: 'Robot vacuum', group: 'appliances', icon: '🤖', status: 'laid_up', notes: 'From the cat-hair strategy notes. Set up as Laid Up (paused) — set status to Active if you run one, or delete it.' } },
+      supplies: { match: ['cleaning and cat supplies', 'supplies'], create: { name: 'Cleaning & cat supplies', group: 'housekeeping', icon: '🧴', notes: 'Stock levels for one person + one cat — see the “Check supplies” task.' } }
+    };
+    const SUP = 'General: microfiber cloths 8–10 (color-code counters/bath/dust/glass) · all-purpose cleaner 1 (~1 mo) · glass cleaner 1 (~2–3 mo) · bathroom cleaner 1 (~1 mo) · dish soap 1 (~3–4 wks) · sponges 3–4 · washable mop pads 4–6 · trash bags 1 box each kitchen + bath · dryer balls 3–4 · white vinegar 1 large · washer cleaner tablets 3–4 · paper towels 1 + 1 backup · vacuum filters/bags 2–3 spare\nCat: litter 1 bag ahead · lint rollers 3–4 (door/couch/bedroom/car) · lint roller refills 2–3 · grooming glove/brush 1 · enzymatic cleaner 1 · cat-safe disinfectant 1 · washable furniture throws 2–3 · spare air purifier filter 1';
+    const t = (key, asset, title, schedule, extra) => Object.assign({ key, asset, title, schedule }, extra || {});
+    const tasks = [
+      // AM routine
+      t('am-scoop', 'daxter', 'Scoop litter box (AM)', daily, { routine: R('am', 'Cat care', 1), description: 'Quick scoop — do this first; Daxter may have used it overnight.' }),
+      t('am-feed', 'daxter', 'Refresh water & measure morning feed', daily, { routine: R('am', 'Cat care', 2), description: 'Top off or swap the water bowl; portion out AM food.' }),
+      t('am-bed', 'housekeeping', 'Make bed', daily, { routine: R('am', 'Morning routine', 3), description: 'Straighten duvet + pillows — 90 seconds.' }),
+      t('am-bathsink', 'housekeeping', 'Wipe bathroom sink after brushing', daily, { routine: R('am', 'Morning routine', 4), description: '30-sec wipe with a damp cloth before toothpaste hardens.' }),
+      t('am-towel', 'housekeeping', 'Hang towel straight after shower', daily, { routine: R('am', 'Morning routine', 5), description: 'Prevents mildew; dries on the hook in 2–3 hours.' }),
+      t('am-dishes', 'housekeeping', 'Clear overnight dishes to sink', daily, { routine: R('am', 'Kitchen', 6), description: 'Stack neatly; full wash happens in the PM kitchen reset.' }),
+      t('am-sweep', 'housekeeping', 'Quick floor sweep of kitchen/litter area', daily, { routine: R('am', 'Kitchen', 7), description: '30-sec sweep while coffee brews — catches overnight litter scatter.' }),
+      t('am-scan', 'housekeeping', 'Quick visual scan: living room', daily, { routine: R('am', 'Walkout check', 8), description: 'Fold throw, straighten cushions, return items — 2 min max.' }),
+      t('am-keys', 'housekeeping', 'Set out keys, bag, and anything needed today', daily, { routine: R('am', 'Walkout check', 9), description: 'Front-load decisions so you walk out without backtracking.' }),
+      // PM routine
+      t('pm-scoop', 'daxter', 'Scoop litter box (PM)', daily, { routine: R('pm', 'Cat care', 1), description: 'Second daily scoop keeps odor controlled overnight.' }),
+      t('pm-food', 'daxter', 'Refresh PM food & top off water', daily, { routine: R('pm', 'Cat care', 2), description: 'Remove uneaten wet food; fill the water bowl.' }),
+      t('pm-brush', 'daxter', 'Brush cat before floor sweep', daily, { routine: R('pm', 'Cat care', 3), description: '2–3 min brush (+ lint-roll) captures loose fur before it hits the floor — always first.' }),
+      t('pm-counters', 'housekeeping', 'Wipe counters and stovetop', daily, { routine: R('pm', 'Kitchen reset', 4), description: 'All-purpose cleaner + microfiber; stovetop while still slightly warm.' }),
+      t('pm-dishes', 'housekeeping', 'Wash dishes or load + run dishwasher', daily, { routine: R('pm', 'Kitchen reset', 5), description: 'Hand wash or start the machine; empty the drying rack if dry.' }),
+      t('pm-sink', 'housekeeping', 'Wipe kitchen sink basin & faucet', daily, { routine: R('pm', 'Kitchen reset', 6) }),
+      t('pm-trash', 'housekeeping', 'Take out trash if 2/3 full', daily, { routine: R('pm', 'Kitchen reset', 7), description: 'Don’t wait for overflow — cat households generate odor faster.' }),
+      t('pm-floors', 'housekeeping', 'Vacuum or sweep living room + kitchen floors', daily, { routine: R('pm', 'Floor & furniture', 8), description: 'Daily pass keeps cat hair from embedding in rugs and corners.' }),
+      t('pm-lint', 'housekeeping', 'Lint-roll or glove wipe couch & chairs', daily, { routine: R('pm', 'Floor & furniture', 9), description: '30-sec pass on Daxter’s main resting spots.' }),
+      t('pm-return', 'housekeeping', 'Return displaced items to their home', daily, { routine: R('pm', 'Floor & furniture', 10), description: 'Clothes off chairs, bags off floor, mail sorted.' }),
+      t('pm-final', 'daxter', 'Final litter check & overnight cat setup', daily, { routine: R('pm', 'Wind-down', 12), description: 'Water topped off, morning food measured, litter confirmed clean.' }),
+      // Laundry Mon/Wed/Fri — shows in the PM wind-down on its days (“Start laundry if scheduled”)
+      t('ld-mon', 'laundry', 'Laundry: clothes load 1 (weekend + Mon wear)', wk(1), { routine: R('pm', 'Wind-down', 11), estMinutes: 10, description: 'Start in the evening; move to the dryer before bed so it doesn’t sit damp. Includes Saturday’s used towels.', steps: HAIR }),
+      t('ld-wed', 'laundry', 'Laundry: linens — sheets + pillowcases + towels', wk(3), { routine: R('pm', 'Wind-down', 11), estMinutes: 10, description: 'Wednesday is the linen axis: sheets + pillowcases (same load), bath, hand and kitchen towels. Duvet joins on Week A.', steps: HAIR }),
+      t('ld-duvet', 'laundry', 'Laundry: duvet cover (Week A)', nw(2, 3, 0), { routine: R('pm', 'Wind-down', 11), description: 'Bi-weekly on Wednesday — Week A. Goes in with the linens load.' }),
+      t('ld-fri', 'laundry', 'Laundry: clothes load 2 (Tue–Fri wear)', wk(5), { routine: R('pm', 'Wind-down', 11), estMinutes: 10, description: 'Start in the evening; move to the dryer before bed.', steps: HAIR }),
+      // Weekday micro-cleans (10–15 min)
+      t('mc-mon', 'housekeeping', 'Micro-clean: kitchen counters + stovetop + sink', wk(1), { estMinutes: 15 }),
+      t('mc-tue', 'housekeeping', 'Micro-clean: vacuum living room', wk(2), { estMinutes: 15 }),
+      t('mc-wed', 'housekeeping', 'Micro-clean: bathroom sink + toilet + mop floor', wk(3), { estMinutes: 15, merge: ['clean bathrooms'] }),
+      t('mc-mirror', 'housekeeping', 'Bathroom mirror (Week A)', nw(2, 3, 0), { estMinutes: 2, description: 'Bi-weekly on the same Wednesday Week A/B flag as the duvet.' }),
+      t('mc-thu', 'housekeeping', 'Micro-clean: mop kitchen floor', wk(4), { estMinutes: 15 }),
+      t('mc-fri', 'housekeeping', 'Micro-clean: vacuum bedroom + wipe surfaces', wk(5), { estMinutes: 15 }),
+      // 4-week deep-clean rotation (Tue/Thu evenings)
+      t('dc-1', 'housekeeping', 'Deep clean Wk 1: microwave + small appliances', nw(4, 2, 0), { estMinutes: 15, description: 'Tuesday evening, week 1 of the 4-week rotation.' }),
+      t('dc-2', 'housekeeping', 'Deep clean Wk 2: vacuum + flip/rotate mattress, vacuum bed frame', nw(4, 4, 1), { estMinutes: 20, description: 'Thursday evening. Rotate the mattress 180°.' }),
+      t('dc-3', 'housekeeping', 'Deep clean Wk 3: dust & wipe baseboards (one room, rotate)', nw(4, 4, 2), { estMinutes: 20, description: 'Thursday evening. One room per month — rotate rooms.' }),
+      t('dc-4', 'daxter', 'Deep clean Wk 4: deep-scrub litter box + replace under-box mats', nw(4, 4, 3), { estMinutes: 15, description: 'Thursday evening. Full soak + scrub with cat-safe disinfectant.' }),
+      // Weekend (≤ 20 min total)
+      t('we-towels', 'laundry', 'Towel swap (no wash run)', wk(6), { estMinutes: 2, priority: 'low', description: 'Swap bath, hand and kitchen towels — 2 min, no washer. Used towels go to the hamper for Monday’s load. Optional 10-min catch-up on anything missed this week.' }),
+      t('we-litter', 'daxter', 'Litter box full wash + fresh litter', wk(0), { estMinutes: 10, description: 'Empty, wash with cat-safe disinfectant, refill with fresh litter.', merge: ['full litter box change'] }),
+      t('we-bowls', 'daxter', 'Wash food & water bowls with soap', wk(0), { estMinutes: 3 }),
+      t('we-preview', 'housekeeping', 'Preview this week’s deep-clean task', wk(0), { estMinutes: 1, priority: 'low', description: 'Check which rotation week it is so Tue/Thu evening is decided in advance.' }),
+      // Quarterly — one per month
+      t('q-oven', 'housekeeping', 'Oven deep-clean (self-clean or manual)', mo(0, 3, 6, 9), { estMinutes: 45 }),
+      t('q-fridge', 'fridge', 'Fridge interior + vacuum coils behind fridge', mo(1, 4, 7, 10), { estMinutes: 30, merge: ['clean condenser coils'] }),
+      t('q-windows', 'housekeeping', 'Interior windows + wipe tracks/sills', mo(2, 5, 8, 11), { estMinutes: 40 }),
+      t('q-purifier', 'purifier', 'Air purifier filter — clean or replace', { type: 'time', every: 3, unit: 'month' }, { estMinutes: 10, description: 'Quarterly, per manufacturer schedule. Keep 1 spare on hand.' }),
+      // Semi-annual
+      t('sa-furniture', 'housekeeping', 'Move furniture + vacuum/mop behind appliances', T6, { estMinutes: 60, description: 'Behind and under fridge, stove, couch, bed.' }),
+      t('sa-throws', 'laundry', 'Wash throws, cat beds & slipcovers (hair-heavy load)', T6, { estMinutes: 20, description: 'One dedicated load using the vinegar rinse + dryer balls protocol.', steps: HAIR }),
+      t('sa-dryervent', 'dryer', 'Clean dryer vent + lint duct', T6, { priority: 'high', estMinutes: 30, description: 'Fire-safety critical with pet-hair loads — lint builds up in the duct, not just the trap.', merge: ['clean dryer vent duct'] }),
+      t('sa-purifier', 'purifier', 'Air purifier full deep-clean', T6, { estMinutes: 30, description: 'Disassembly wash if applicable — beyond the quarterly filter swap.' }),
+      // Machine & supplies (pages 2–3)
+      t('w-clean', 'washer', 'Washer cleaning cycle (empty hot + cleaner or 2 cups vinegar)', { type: 'time', every: 1, unit: 'month' }, { estMinutes: 5 }),
+      t('w-pump', 'washer', 'Clean washer pump filter', { type: 'time', every: 1, unit: 'month' }, { estMinutes: 10, description: 'Front hatch at the base — pet hair clogs it faster.' }),
+      t('rv-bin', 'robovac', 'Empty robot vacuum bin', { type: 'time', every: 3, unit: 'day' }, { estMinutes: 1, description: 'Every 2–3 days.' }),
+      t('rv-brush', 'robovac', 'Clean robot vacuum brush roll', { type: 'time', every: 1, unit: 'week' }, { estMinutes: 5 }),
+      t('sup-sponges', 'supplies', 'Replace sponges', { type: 'time', every: 2, unit: 'week' }, { estMinutes: 1, description: 'Every 1–2 weeks.' }),
+      t('sup-vacfilter', 'supplies', 'Check vacuum filter / bags', { type: 'time', every: 1, unit: 'month' }, { estMinutes: 5 }),
+      t('sup-check', 'supplies', 'Check cleaning & cat supplies', { type: 'time', every: 1, unit: 'month' }, { estMinutes: 5, steps: SUP.replace(/ · /g, '\n').replace('\nCat: ', '\nCat — ').replace('General: ', 'General — ') })
+    ];
+    return { assets, tasks };
+  }
+
+  /**
+   * One-time, versioned household migration. Adds the PDF schedule without touching existing data, except:
+   * four existing tasks that the PDF replaces are converted in place (history, last completion, cost log kept).
+   * Skips anything already present (by seed key or same title), so it is idempotent.
+   */
+  function migrate(state, today) {
+    today = today || todayISO();
+    state.migrations = Array.isArray(state.migrations) ? state.migrations : [];
+    const report = { added: [], merged: [], skipped: [], assetsAdded: [] };
+    if (state.migrations.includes(MIGRATION_HOUSEHOLD)) return report;
+    // Week A / rotation week 1 = the week starting next Monday (or this Monday if today is Monday)
+    const mon = mondayOf(today), anchor = mon === today ? mon : addDays(mon, 7);
+    const spec = householdSpec(anchor);
+    const assetIds = {};
+    const findAsset = key => {
+      if (assetIds[key]) return assetIds[key];
+      const a = spec.assets[key];
+      let hit = state.assets.find(x => a.match.includes(normTitle(x.name)));
+      if (!hit) {
+        hit = Object.assign({ id: uid(), location: '', status: 'active', meter: null, notes: '' }, a.create, { seedKey: 'hh:' + key });
+        state.assets.push(hit); report.assetsAdded.push(hit.name);
+      }
+      return (assetIds[key] = hit.id);
+    };
+    const titles = new Set(state.tasks.map(x => normTitle(x.title)));
+    const keys = new Set(state.tasks.map(x => x.seedKey).filter(Boolean));
+    for (const sp of spec.tasks) {
+      const key = 'hh:' + sp.key;
+      if (keys.has(key) || titles.has(normTitle(sp.title))) { report.skipped.push(sp.title); continue; }
+      const sched = Object.assign({ type: 'time', every: 1, unit: 'year', meterEvery: null, dueDate: null }, sp.schedule);
+      const fields = { title: sp.title, routine: sp.routine || null, seedKey: key };
+      const existing = sp.merge && state.tasks.find(x => sp.merge.includes(normTitle(x.title)) && !x.seedKey);
+      if (existing) {
+        // Prefer the PDF's version, keep his completion history. Schedule restarts from today for calendar rules.
+        const before = { title: existing.title, schedule: existing.schedule };
+        Object.assign(existing, fields, { schedule: sched, assetId: findAsset(sp.asset), mergedFrom: before });
+        if (RULE_TYPES.includes(sched.type)) existing.startDate = maxISO(existing.startDate, today);
+        if (!existing.description && sp.description) existing.description = sp.description;
+        if (!existing.steps && sp.steps) existing.steps = sp.steps;
+        if (!existing.estMinutes && sp.estMinutes) existing.estMinutes = sp.estMinutes;
+        report.merged.push(before.title + ' → ' + sp.title);
+      } else {
+        const nt = task(sp.title, sched, { priority: sp.priority || 'normal', estMinutes: sp.estMinutes || null, description: sp.description || '', steps: sp.steps || '' });
+        Object.assign(nt, fields, { id: uid(), assetId: findAsset(sp.asset), lastCoveredDue: null });
+        if (RULE_TYPES.includes(sched.type)) nt.startDate = today; // fixed-day/daily items start scheduling today, no baseline needed
+        state.tasks.push(nt); report.added.push(sp.title);
+      }
+      titles.add(normTitle(sp.title)); keys.add(key);
+    }
+    state.migrations.push(MIGRATION_HOUSEHOLD);
+    state.schemaVersion = 2;
+    return report;
+  }
+
   // ---------- storage ----------
   const KEY = 'lifesked_v1';
-  function blank() { return { version: 1, settings: { dueSoonDays: 14, dueSoonMeterPct: 15, theme: 'dark' }, assets: [], tasks: [] }; }
+  function blank() { return { version: 1, schemaVersion: 2, migrations: [], settings: { dueSoonDays: 14, dueSoonMeterPct: 15, theme: 'dark' }, assets: [], tasks: [] }; }
   function normalize(s) {
     const b = blank();
     s = s || {};
@@ -226,15 +473,28 @@
     s.tasks = Array.isArray(s.tasks) ? s.tasks : [];
     s.assets.forEach(a => { a.status = a.status || 'active'; a.group = a.group || 'other'; if (a.meter) a.meter.log = a.meter.log || []; });
     s.tasks.forEach(t => { t.history = t.history || []; t.schedule = Object.assign({ type: 'time', every: 1, unit: 'year', meterEvery: null, dueDate: null }, t.schedule || {}); });
+    s.migrations = Array.isArray(s.migrations) ? s.migrations : [];
     s.version = 1; return s;
   }
-  function load(storage) {
-    try { const raw = storage.getItem(KEY); if (raw) return normalize(JSON.parse(raw)); } catch (e) { /* fall through to seed */ }
-    const s = blank(); Object.assign(s, buildSeed()); save(storage, s); return s;
+  /** Load from storage (key lifesked_v1 is kept for existing installs), apply pending migrations, persist. */
+  function load(storage, today) {
+    let s = null;
+    const raw = storage.getItem(KEY);
+    if (raw) {
+      try { s = normalize(JSON.parse(raw)); }
+      catch (e) { try { storage.setItem(KEY + '_corrupt_' + Date.now(), raw); } catch (_) {} } // never silently overwrite unreadable data
+    }
+    if (!s) { s = blank(); s.migrations = []; Object.assign(s, buildSeed()); }
+    const before = s.migrations.length;
+    if (raw && before === 0) { try { storage.setItem(KEY + '_backup_pre_v2', raw); } catch (_) {} } // safety copy before first migration
+    const rep = migrate(s, today);
+    if (!raw || s.migrations.length !== before) save(storage, s);
+    s._lastMigration = rep.added.length || rep.merged.length ? rep : null;
+    return s;
   }
-  function save(storage, s) { storage.setItem(KEY, JSON.stringify(s)); }
+  function save(storage, s) { const { _lastMigration, ...rest } = s; storage.setItem(KEY, JSON.stringify(rest)); }
 
-  const API = { KEY, GROUPS, ASSET_STATUS, METER_UNITS, PRIORITIES, SCHED_TYPES, STATUS_TEXT, RANK, toISO, parseISO, todayISO, daysBetween, addDays, addInterval,
+  const API = { APP_NAME, APP_VERSION, RULE_TYPES, WD, MON3, MIGRATION_HOUSEHOLD, isRule, isDaily, nextRuleDate, ruleBase, scheduledOn, dailyStats, uncomplete, mondayOf, migrate, householdSpec, normTitle, KEY, GROUPS, ASSET_STATUS, METER_UNITS, PRIORITIES, SCHED_TYPES, STATUS_TEXT, RANK, toISO, parseISO, todayISO, daysBetween, addDays, addInterval,
     intervalDays, defaultGraceDays, graceDays, defaultGraceMeter, graceMeter, intervalLabel, computeStatus, occurrences, complete, recalcFromHistory, setMeter,
     worst, uid, buildSeed, blank, normalize, load, save, fmtNum, usesTime, usesMeter };
   if (typeof module !== 'undefined' && module.exports) module.exports = API;

@@ -85,4 +85,126 @@ t('seed: Challenger at 100,000 mi with hybrid oil change; all tasks start as bas
   assert.ok(s.tasks.find(x => x.title === 'Replace central HVAC filter').schedule.every === 90);
   assert.ok(s.tasks.every(x => D.computeStatus(x, s.assets.find(a => a.id === x.assetId), O).status === 'baseline'));
 });
+
+// ---------- v2: calendar-rule schedules ----------
+const R = (schedule, extra) => mk(schedule, Object.assign({ startDate: '2026-11-16' }, extra || {})); // Mon Nov 16 2026
+t('weekdays: next scheduled day after last completion', () => {
+  const task = R({ type: 'weekdays', days: [1, 3, 5] });           // Mon/Wed/Fri
+  assert.strictEqual(D.nextRuleDate(task, '2026-11-21'), '2026-11-23'); // Sat -> Mon
+  task.lastCompletedAt = '2026-11-20';                                // did Friday's
+  const r = st(task); assert.strictEqual(r.nextDue, '2026-11-23'); assert.strictEqual(r.status, 'green');
+});
+t('weekdays: due today = soon; 1 day late = yellow; 2+ days = red', () => {
+  const task = R({ type: 'weekdays', days: [6] }, { lastCompletedAt: '2026-11-14' }); // Sat
+  assert.strictEqual(st(task).status, 'soon');                                    // today is Sat
+  assert.strictEqual(D.computeStatus(task, null, Object.assign({}, O, { today: '2026-11-22' })).status, 'yellow');
+  assert.strictEqual(D.computeStatus(task, null, Object.assign({}, O, { today: '2026-11-23' })).status, 'red');
+});
+t('weekdays: never done + startDate today schedules from today (no baseline)', () => {
+  const task = mk({ type: 'weekdays', days: [3] }, { startDate: today });
+  assert.strictEqual(st(task).nextDue, '2026-11-25'); assert.strictEqual(st(task).status, 'green');
+});
+t('weekdays: late completion rolls to the next occurrence after completion', () => {
+  const task = R({ type: 'weekdays', days: [1] });                    // Mon; missed Nov 16
+  assert.strictEqual(D.computeStatus(task, null, Object.assign({}, O, { today: '2026-11-18' })).status, 'red');
+  D.complete(task, null, { date: '2026-11-18' });
+  assert.strictEqual(D.computeStatus(task, null, Object.assign({}, O, { today: '2026-11-18' })).nextDue, '2026-11-23');
+});
+t('weekdays: early completion (night before) covers the upcoming occurrence', () => {
+  const task = R({ type: 'weekdays', days: [5] }, { lastCompletedAt: '2026-11-13' }); // Fri
+  D.complete(task, null, { date: '2026-11-19' });                     // Thursday night
+  assert.strictEqual(task.lastCoveredDue, '2026-11-20');
+  assert.strictEqual(D.computeStatus(task, null, Object.assign({}, O, { today: '2026-11-20' })).nextDue, '2026-11-27');
+  D.uncomplete(task, '2026-11-19'); assert.strictEqual(task.lastCoveredDue, null);
+});
+t('nweekly: every 2 weeks on Wed, Week A/B from anchor', () => {
+  const a = R({ type: 'nweekly', every: 2, day: 3, weekOffset: 0, anchor: '2026-11-23' });
+  const b = R({ type: 'nweekly', every: 2, day: 3, weekOffset: 1, anchor: '2026-11-23' });
+  assert.strictEqual(D.nextRuleDate(a, '2026-11-21'), '2026-11-25');
+  assert.strictEqual(D.nextRuleDate(b, '2026-11-21'), '2026-12-02');
+  assert.strictEqual(D.nextRuleDate(a, '2026-11-26'), '2026-12-09');
+  assert.strictEqual(D.nextRuleDate(a, '2026-11-10'), '2026-11-11');   // works before the anchor too
+});
+t('nweekly: 4-week rotation Wk1 Tue, Wk2–4 Thu', () => {
+  const wk = (day, off) => R({ type: 'nweekly', every: 4, day, weekOffset: off, anchor: '2026-11-23' });
+  assert.deepStrictEqual([wk(2, 0), wk(4, 1), wk(4, 2), wk(4, 3)].map(x => D.nextRuleDate(x, '2026-11-21')), ['2026-11-24', '2026-12-03', '2026-12-10', '2026-12-17']);
+  const o = D.occurrences(Object.assign(wk(2, 0), { startDate: today }), null, today, '2027-01-31', O).map(x => x.date);
+  assert.deepStrictEqual(o, ['2026-11-24', '2026-12-22', '2027-01-19']);
+});
+t('months: quarterly Feb/May/Aug/Nov, due by month end, completion in-month covers it', () => {
+  const task = R({ type: 'months', months: [1, 4, 7, 10] });
+  assert.strictEqual(st(task).nextDue, '2026-11-30'); assert.strictEqual(st(task).status, 'soon');
+  D.complete(task, null, { date: '2026-11-21' });
+  assert.strictEqual(st(task).nextDue, '2027-02-28');
+});
+t('daily: due today until checked; check/uncheck; streak + misses', () => {
+  const task = mk({ type: 'daily' }, { startDate: '2026-11-10' });
+  assert.strictEqual(st(task).status, 'soon');
+  for (const d of ['2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20']) D.complete(task, null, { date: d });
+  assert.strictEqual(D.dailyStats(task, today).streak, 4);               // not done today yet, streak through yesterday
+  D.complete(task, null, { date: today });
+  assert.strictEqual(st(task).status, 'green');
+  const ds = D.dailyStats(task, today); assert.strictEqual(ds.streak, 5); assert.strictEqual(ds.doneToday, true); assert.strictEqual(ds.missed, 3); assert.strictEqual(ds.window, 7);
+  D.uncomplete(task, today); assert.strictEqual(st(task).status, 'soon'); assert.strictEqual(task.lastCompletedAt, '2026-11-20');
+  assert.deepStrictEqual(D.occurrences(task, null, today, '2026-12-31', O), []);   // daily items never flood the schedule
+});
+t('scheduledOn respects startDate', () => {
+  const task = mk({ type: 'weekdays', days: [6] }, { startDate: '2026-11-21' });
+  assert.ok(D.scheduledOn(task, '2026-11-21')); assert.ok(!D.scheduledOn(task, '2026-11-14')); assert.ok(!D.scheduledOn(task, '2026-11-22'));
+});
+
+// ---------- v2: household migration against Ramses' real backup ----------
+const fs = require('fs');
+const FIX = process.env.FIXTURE || require('path').join(__dirname, 'fixtures', 'ramses-backup-2026-11-21.json');
+if (!fs.existsSync(FIX)) { console.log('  (skipping migration fixture tests: ' + FIX + ' not found; fixture is private and git-ignored)'); console.log(pass + ' unit tests passed'); process.exit(0); }
+const original = JSON.parse(fs.readFileSync(FIX, 'utf8'));
+const deep = x => JSON.parse(JSON.stringify(x));
+const MERGED = ['Clean bathrooms', 'Full litter box change', 'Clean condenser coils', 'Clean dryer vent duct'];
+const DELETED = ['Test smoke & CO detectors', 'Pest control treatment', 'Flush water heater', 'Inspect / replace anode rod', 'Clean gutters'];
+let migrated;
+t('migration: adds the household schedule once; idempotent on reload', () => {
+  const s = D.normalize(deep(original));
+  const rep = D.migrate(s, today); migrated = s;
+  assert.strictEqual(rep.merged.length, 4); assert.ok(rep.added.length >= 45, 'added ' + rep.added.length);
+  const n = s.tasks.length;
+  const s2 = D.normalize(deep(s)); const rep2 = D.migrate(s2, '2026-12-01');
+  assert.strictEqual(rep2.added.length + rep2.merged.length, 0); assert.strictEqual(s2.tasks.length, n);
+  // even if the migration flag were lost, nothing duplicates (dedupe by seed key / title)
+  const s3 = D.normalize(deep(s)); s3.migrations = []; const rep3 = D.migrate(s3, today);
+  assert.strictEqual(rep3.added.length, 0); assert.strictEqual(s3.tasks.length, n);
+  const titles = s.tasks.map(x => D.normTitle(x.title)); assert.strictEqual(new Set(titles).size, titles.length, 'no duplicate titles');
+});
+t('migration: none of his other tasks or assets change', () => {
+  const byId = new Map(migrated.tasks.map(x => [x.id, x]));
+  for (const o of original.tasks) {
+    const m = byId.get(o.id); assert.ok(m, 'kept ' + o.title);
+    if (MERGED.includes(o.title)) continue;
+    for (const k of Object.keys(o)) assert.deepStrictEqual(m[k], o[k], o.title + '.' + k);
+  }
+  const aById = new Map(migrated.assets.map(x => [x.id, x]));
+  for (const o of original.assets) { const m = aById.get(o.id); for (const k of Object.keys(o)) assert.deepStrictEqual(m[k], o[k], o.name + '.' + k); }
+  assert.deepStrictEqual(migrated.settings, original.settings);
+});
+t('migration: merged tasks keep history + last completion, take the PDF schedule', () => {
+  const byId = new Map(migrated.tasks.map(x => [x.id, x]));
+  for (const o of original.tasks.filter(x => MERGED.includes(x.title))) {
+    const m = byId.get(o.id);
+    assert.deepStrictEqual(m.history, o.history); assert.strictEqual(m.lastCompletedAt, o.lastCompletedAt);
+    assert.ok(m.seedKey && m.mergedFrom && m.mergedFrom.title === o.title);
+  }
+  const bath = migrated.tasks.find(x => x.mergedFrom && x.mergedFrom.title === 'Clean bathrooms');
+  assert.deepStrictEqual(bath.schedule.days, [3]); assert.strictEqual(st(bath).nextDue, '2026-11-25');
+  const litter = migrated.tasks.find(x => x.mergedFrom && x.mergedFrom.title === 'Full litter box change');
+  assert.deepStrictEqual(litter.schedule.days, [0]); assert.strictEqual(st(litter).status, 'green');
+});
+t('migration: does not re-add tasks he deleted', () => {
+  for (const d of DELETED) assert.ok(!migrated.tasks.some(x => D.normTitle(x.title) === D.normTitle(d)), d);
+});
+t('migration: daily/fixed-day items start today, no baseline; Week A = Wed Nov 25', () => {
+  const k = key => migrated.tasks.find(x => x.seedKey === 'hh:' + key);
+  for (const x of migrated.tasks.filter(x => x.seedKey && D.isRule(x))) assert.notStrictEqual(st(x, migrated.assets.find(a => a.id === x.assetId)).status, 'baseline', x.title);
+  assert.strictEqual(st(k('ld-duvet')).nextDue, '2026-11-25'); assert.strictEqual(st(k('mc-mirror')).nextDue, '2026-11-25');
+  assert.strictEqual(st(k('dc-1')).nextDue, '2026-11-24'); assert.strictEqual(st(k('dc-4')).nextDue, '2026-12-17');
+  assert.strictEqual(k('am-scoop').routine.slot, 'am'); assert.strictEqual(k('ld-mon').routine.slot, 'pm');
+});
 console.log(pass + ' unit tests passed');

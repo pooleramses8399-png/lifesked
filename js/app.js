@@ -1,4 +1,4 @@
-/* LifeSKED app controller: state, modals, events. */
+/* UnFukt app controller: state, modals, events. */
 (function () {
   'use strict';
   const D = window.LSData, U = window.LSUI, esc = U.esc;
@@ -24,8 +24,8 @@
     $('#todayLabel').textContent = U.fmtDay(today) + ', ' + D.parseISO(today).getFullYear();
     document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === ui.tab));
     const v = $('#view');
-    v.innerHTML = ui.tab === 'dashboard' ? U.dashboard(ctx) : ui.tab === 'assets' ? U.assets(ctx) : ui.tab === 'schedule' ? U.schedule(ctx) : ui.tab === 'history' ? U.history(ctx) : U.settings(ctx);
-    $('#fab').hidden = ui.tab === 'settings' || ui.tab === 'history';
+    v.innerHTML = ui.tab === 'dashboard' ? U.dashboard(ctx) : ui.tab === 'today' ? U.todayView(ctx) : ui.tab === 'assets' ? U.assets(ctx) : ui.tab === 'schedule' ? U.schedule(ctx) : ui.tab === 'history' ? U.history(ctx) : U.settings(ctx);
+    $('#fab').hidden = ui.tab === 'settings' || ui.tab === 'history' || ui.tab === 'today';
   }
 
   // ---------- sheets (modals) with a small back-stack ----------
@@ -128,10 +128,18 @@
       '<div class="grid2 only-time"><label class="field"><span>Every</span><input type="number" min="1" name="every" value="' + esc(s.every || 1) + '" inputmode="numeric"></label>' +
       '<label class="field"><span>Unit</span><select name="unit">' + ['day', 'week', 'month', 'year'].map(u => opt(u, u[0].toUpperCase() + u.slice(1) + 's', s.unit)).join('') + '</select></label></div>' +
       '<label class="field only-meter"><span>Every (meter units)</span><input type="number" min="1" name="meterEvery" value="' + esc(s.meterEvery ?? '') + '" inputmode="numeric" placeholder="e.g. 8000"><div class="hint">Asset needs a meter (set one in Edit asset).</div></label>' +
+      '<div class="field only-weekdays"><span>On these days</span><div class="chips">' + [1, 2, 3, 4, 5, 6, 0].map(i => '<label class="chip"><input type="checkbox" name="days" value="' + i + '"' + ((s.days || []).includes(i) ? ' checked' : '') + '><span>' + D.WD[i] + '</span></label>').join('') + '</div></div>' +
+      '<div class="grid2 only-nweekly"><label class="field"><span>Every (weeks)</span><input type="number" min="1" max="12" name="nEvery" value="' + esc(s.type === 'nweekly' ? s.every : 2) + '" inputmode="numeric"></label>' +
+      '<label class="field"><span>On</span><select name="day">' + [1, 2, 3, 4, 5, 6, 0].map(i => opt(i, D.WD[i], s.day ?? 3)).join('') + '</select></label></div>' +
+      '<div class="grid2 only-nweekly"><label class="field"><span>Week 1 / Week A starts</span><input type="date" name="anchor" value="' + esc(s.anchor || D.mondayOf(D.todayISO())) + '"></label>' +
+      '<label class="field"><span>This task’s week</span><select name="weekOffset">' + Array.from({ length: 12 }, (_, i) => opt(i, 'Week ' + (i + 1) + (i < 2 ? ' (' + 'AB'[i] + ')' : ''), s.weekOffset || 0)).join('') + '</select></label></div>' +
+      '<div class="field only-months"><span>In these months (due by month end)</span><div class="chips">' + D.MON3.map((m, i) => '<label class="chip"><input type="checkbox" name="months" value="' + i + '"' + ((s.months || []).includes(i) ? ' checked' : '') + '><span>' + m + '</span></label>').join('') + '</div></div>' +
+      '<div class="grid2 only-routine"><label class="field"><span>Today checklist</span><select name="slot">' + opt('', 'Not on checklist', t.routine && t.routine.slot || '') + opt('am', 'AM routine', t.routine && t.routine.slot) + opt('pm', 'PM routine', t.routine && t.routine.slot) + '</select></label>' +
+      '<label class="field"><span>Checklist section</span><input name="section" value="' + esc(t.routine && t.routine.section || '') + '" placeholder="e.g. Kitchen"></label></div>' +
       '<label class="field only-once"><span>Due date</span><input type="date" name="dueDate" value="' + esc(s.dueDate || '') + '"></label>' +
       '<div class="grid2"><label class="field"><span>Last completed</span><input type="date" name="lastCompletedAt" value="' + esc(t.lastCompletedAt || '') + '"></label>' +
       '<label class="field only-meter"><span>Meter at last completion</span><input type="number" min="0" name="lastCompletedMeter" value="' + esc(t.lastCompletedMeter ?? '') + '" inputmode="numeric"></label>' +
-      '<label class="field only-time"><span>First due (if never done)</span><input type="date" name="startDate" value="' + esc(t.startDate || '') + '"></label></div>' +
+      '<label class="field only-start"><span>First due / start date</span><input type="date" name="startDate" value="' + esc(t.startDate || '') + '"></label></div>' +
       '<div class="grid2"><label class="field"><span>Grace days</span><input type="number" min="0" name="graceDays" value="' + esc(t.graceDays ?? '') + '" placeholder="auto" inputmode="numeric"></label>' +
       '<label class="field only-meter"><span>Grace (meter)</span><input type="number" min="0" name="graceMeter" value="' + esc(t.graceMeter ?? '') + '" placeholder="auto: 10%" inputmode="numeric"></label></div>' +
       '<div class="grid2"><label class="field"><span>Est. minutes</span><input type="number" min="0" name="estMinutes" value="' + esc(t.estMinutes ?? '') + '" inputmode="numeric"></label>' +
@@ -151,9 +159,17 @@
       const asset = state.assets.find(a => a.id === f.get('assetId'));
       if ((type === 'meter' || type === 'hybrid') && !(asset && asset.meter)) { alert('This asset has no meter. Add one in Edit asset first, or use a time schedule.'); return; }
       if ((type === 'meter' || type === 'hybrid') && !num('meterEvery')) { alert('Enter the meter interval.'); return; }
+      const days = f.getAll('days').map(Number), months = f.getAll('months').map(Number);
+      if (type === 'weekdays' && !days.length) { alert('Pick at least one day.'); return; }
+      if (type === 'months' && !months.length) { alert('Pick at least one month.'); return; }
       Object.assign(t, { assetId: f.get('assetId'), title: f.get('title').trim(), priority: f.get('priority'), estMinutes: num('estMinutes'), estCost: num('estCost'), tools: f.get('tools').trim(), description: f.get('description'), steps: f.get('steps'),
         graceDays: num('graceDays'), graceMeter: num('graceMeter'), startDate: f.get('startDate') || null, lastCompletedAt: f.get('lastCompletedAt') || null, lastCompletedMeter: num('lastCompletedMeter'),
-        schedule: { type, every: Math.max(1, num('every') || 1), unit: f.get('unit'), meterEvery: num('meterEvery'), dueDate: f.get('dueDate') || null } });
+        schedule: { type, every: type === 'nweekly' ? Math.max(1, num('nEvery') || 1) : Math.max(1, num('every') || 1), unit: f.get('unit'), meterEvery: num('meterEvery'), dueDate: f.get('dueDate') || null,
+          days, months, day: num('day'), anchor: f.get('anchor') || null, weekOffset: num('weekOffset') || 0 } });
+      t.routine = f.get('slot') ? { slot: f.get('slot'), section: f.get('section').trim(), order: (t.routine && t.routine.order) || 50 } : null;
+      // calendar-rule tasks schedule from today if no start/last-done is given (no baseline needed)
+      if (D.isRule(t) && !t.startDate && !t.lastCompletedAt) t.startDate = D.todayISO();
+      if (t.schedule.type === 'nweekly' && (t.schedule.weekOffset || 0) >= t.schedule.every) t.schedule.weekOffset = 0;
       if (!id) { t.id = D.uid(); state.tasks.push(t); }
       back(); if (!id) openTask(t.id); commit(id ? 'Task saved' : 'Task added');
     });
@@ -167,10 +183,20 @@
     child(head('Add') + '<div class="actions col"><button class="btn block" data-newasset="1">🔧 New asset<br><span class="small muted">Car, appliance, pet, bill…</span></button><button class="btn block" data-newtask="">✓ New task<br><span class="small muted">A recurring requirement on an asset</span></button></div>');
   }
 
+  /** Today checklist: tap to check off (completion dated today), tap again to undo. */
+  function toggleToday(id) {
+    const t = state.tasks.find(x => x.id === id); if (!t) return;
+    const today = D.todayISO();
+    if (t.history.some(h => h.date === today)) { D.uncomplete(t, today); commit(); return; }
+    D.complete(t, ctx.assetOf(t), { date: today });
+    commit();
+    if (!D.isDaily(t)) toast('Done · next ' + U.fmt(ctx.statusOf(t).nextDue));
+  }
+
   // ---------- backup ----------
   function exportJSON() {
-    const blob = new Blob([JSON.stringify(Object.assign({ app: 'LifeSKED', exportedAt: new Date().toISOString() }, state), null, 2)], { type: 'application/json' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'lifesked-backup-' + D.todayISO() + '.json';
+    const blob = new Blob([JSON.stringify(Object.assign({ app: D.APP_NAME, appVersion: D.APP_VERSION, exportedAt: new Date().toISOString() }, (({ _lastMigration, ...rest }) => rest)(state)), null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'unfukt-backup-' + D.todayISO() + '.json';
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); toast('Backup exported');
   }
   function importJSON(file) {
@@ -178,9 +204,12 @@
     r.onload = () => {
       try {
         const s = JSON.parse(r.result);
-        if (!Array.isArray(s.assets) || !Array.isArray(s.tasks)) throw new Error('This is not a LifeSKED backup.');
+        // accepts UnFukt backups and older LifeSKED (v1) backups
+        if (!Array.isArray(s.assets) || !Array.isArray(s.tasks)) throw new Error('This is not an UnFukt / LifeSKED backup.');
         if (!confirm('Replace current data with ' + s.assets.length + ' assets and ' + s.tasks.length + ' tasks from this backup?')) return;
-        delete s.app; delete s.exportedAt; state = D.normalize(s); commit('Backup imported');
+        delete s.app; delete s.appVersion; delete s.exportedAt;
+        const ns = D.normalize(s), rep = D.migrate(ns);
+        state = ns; commit('Backup imported' + (rep.added.length ? ' · household schedule added' : ''));
       } catch (e) { alert('Import failed: ' + e.message); }
     };
     r.readAsText(file);
@@ -193,7 +222,10 @@
     if (el.id === 'sheetBackdrop') return closeSheet();
     if (d.close) return back();
     if (el.classList.contains('tab')) { ui.tab = d.tab; closeSheet(); render(); window.scrollTo(0, 0); return; }
-    if (d.complete) return openComplete(d.complete);
+    if (d.toggle) return toggleToday(d.toggle);
+    if (d.moreoverdue) { ui.showAllOverdue = !ui.showAllOverdue; return render(); }
+    if (d.tabgo) { ui.tab = d.tabgo; closeSheet(); render(); window.scrollTo(0, 0); return; }
+    if (d.complete) { const t = state.tasks.find(x => x.id === d.complete); if (t && D.isDaily(t)) return toggleToday(t.id); return openComplete(d.complete); }
     if (d.open) return openTask(d.open);
     if (d.asset) return openAsset(d.asset);
     if (d.edittask) return openTaskForm(d.edittask);
@@ -231,6 +263,24 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { ui.anchor = ui.anchor < D.todayISO() && ui.schedMode === 'week' ? D.todayISO() : ui.anchor; render(); } });
 
   render();
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (state._lastMigration) toast('Household schedule added · ' + state._lastMigration.added.length + ' items, ' + state._lastMigration.merged.length + ' merged');
+  if (/[?&]updated=/.test(location.search)) {
+    history.replaceState(null, '', location.pathname + location.hash);
+    setTimeout(() => toast('Updated to ' + D.APP_NAME + ' v' + D.APP_VERSION), state._lastMigration ? 2600 : 300);
+  }
+
+  // ---------- updates: new service worker activates immediately, page reloads once, then toasts "Updated" ----------
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return; // first install: nothing to refresh
+      reloading = true; location.replace(location.pathname + '?updated=' + D.APP_VERSION);
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      if (reg.waiting) reg.waiting.postMessage('skipWaiting');
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {});
+  }
   window.LifeSked = { get state() { return state; }, ctx, render };
 })();
