@@ -18,8 +18,8 @@ def icon(size, maskable=False):
         d.rounded_rectangle([pad, y, pad + int(w * f), y + bh], radius=bh // 2, fill=c + (255,))
     # check mark circle on first bar's end
     return im.resize((size, size), Image.LANCZOS)
-icon(180).convert('RGB').save(os.path.join(ROOT, 'icons', 'apple-touch-icon.png')
-icon(192).save(os.path.join(ROOT, 'icons', 'icon-192.png')
-icon(512).save(os.path.join(ROOT, 'icons', 'icon-512.png')
-icon(512, True).save(os.path.join(ROOT, 'icons', 'icon-maskable-512.png')
+icon(180).convert('RGB').save(os.path.join(ROOT, 'icons', 'apple-touch-icon.png'))
+icon(192).save(os.path.join(ROOT, 'icons', 'icon-192.png'))
+icon(512).save(os.path.join(ROOT, 'icons', 'icon-512.png'))
+icon(512, True).save(os.path.join(ROOT, 'icons', 'icon-maskable-512.png'))
 print('icons written')
