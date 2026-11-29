@@ -17,7 +17,8 @@
 For calendar types, the next due date is the first scheduled day after the last completion. A completion made a little early (the night before) counts for the upcoming day. Grace is small: 1 day for fixed-day items and 7 for monthly ones. Daily items stay off the dashboard counts and appear on the Today tab, which resets each day.
 
 ## Data safety
-- The storage key `lifesked_v1` is unchanged. Migrations are one-time and versioned (`state.migrations`), and dedupe by seed key and title. A copy of the pre-migration data is saved to `lifesked_v1_backup_pre_v2`.
+- The storage key `lifesked_v1` is unchanged. Migrations are one-time and versioned (`state.migrations`), and dedupe by seed key and title. A copy of the pre-migration data is saved to `lifesked_v1_backup_pre_v2` and `lifesked_v1_backup_pre_<migration-id>` (never overwritten).
+- Migrations: `2026-11-household-v1` (cleaning schedule, v2.0) and `2026-11-litterrobot-v1` (Litter-Robot 4, v2.1). Retired tasks are moved to `state.archivedTasks` with their history, not deleted.
 - Import accepts UnFukt and older LifeSKED backups and runs the same migration.
 
 ## Releasing

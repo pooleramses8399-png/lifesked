@@ -209,7 +209,7 @@
         if (!confirm('Replace current data with ' + s.assets.length + ' assets and ' + s.tasks.length + ' tasks from this backup?')) return;
         delete s.app; delete s.appVersion; delete s.exportedAt;
         const ns = D.normalize(s), rep = D.migrate(ns);
-        state = ns; commit('Backup imported' + (rep.added.length ? ' · household schedule added' : ''));
+        state = ns; commit('Backup imported' + (rep.applied.length ? ' · updated to the current schedule' : ''));
       } catch (e) { alert('Import failed: ' + e.message); }
     };
     r.readAsText(file);
@@ -263,7 +263,10 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { ui.anchor = ui.anchor < D.todayISO() && ui.schedMode === 'week' ? D.todayISO() : ui.anchor; render(); } });
 
   render();
-  if (state._lastMigration) toast('Household schedule added · ' + state._lastMigration.added.length + ' items, ' + state._lastMigration.merged.length + ' merged');
+  if (state._lastMigration) {
+    const m = state._lastMigration, lr = m.applied.includes(D.MIGRATION_LITTERROBOT), hh = m.applied.includes(D.MIGRATION_HOUSEHOLD);
+    toast(hh ? 'Household schedule added · ' + m.added.length + ' items, ' + m.merged.length + ' merged' : lr ? 'Litter-Robot update applied · litter tasks switched over' : 'Data updated');
+  }
   if (/[?&]updated=/.test(location.search)) {
     history.replaceState(null, '', location.pathname + location.hash);
     setTimeout(() => toast('Updated to ' + D.APP_NAME + ' v' + D.APP_VERSION), state._lastMigration ? 2600 : 300);

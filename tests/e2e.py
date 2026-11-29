@@ -8,6 +8,7 @@ SHOTS = os.path.join(ROOT, 'screenshots'); os.makedirs(SHOTS, exist_ok=True)
 PORT = 8765; URL = f'http://localhost:{PORT}/index.html'
 FIXTURE = os.environ.get('FIXTURE', os.path.join(ROOT, 'tests', 'fixtures', 'ramses-backup-2026-11-21.json'))
 TODAY = '2026-11-21'
+FRESH_TASKS, FRESH_BASELINE = 79, 37
 CHROME = os.environ.get('CHROME', '/usr/bin/google-chrome')
 srv = subprocess.Popen([sys.executable, '-m', 'http.server', str(PORT)], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1)
@@ -46,11 +47,11 @@ with sync_playwright() as p:
     S = lambda js, arg=None: page.evaluate(js, arg)
     check('app loads (title UnFukt)', page.title() == 'UnFukt' and page.locator('.app-title').inner_text() == 'UnFukt')
     n_tasks = S('LifeSked.state.tasks.length'); n_assets = S('LifeSked.state.assets.length')
-    check('fresh install: seed + household migration', n_assets == 17 and n_tasks == 79 and S("LifeSked.state.migrations.length") == 1, f'{n_assets}/{n_tasks}')
+    check('fresh install: seed + household + Litter-Robot migrations', n_assets == 18 and n_tasks == FRESH_TASKS and S("LifeSked.state.migrations.length") == 2, f'{n_assets}/{n_tasks}')
     check('localStorage key is lifesked_v1', S("!!localStorage.getItem('lifesked_v1')"))
     check('Challenger seeded at 100,000 mi', S("LifeSked.state.assets.find(a => a.name === '2018 Dodge Challenger').meter.value") == 100000)
     nb = S("LifeSked.state.tasks.filter(t => LifeSked.ctx.statusOf(t).status === 'baseline').length")
-    check('fresh install: baseline banner counts interval tasks only', f'{nb} tasks need a baseline' in page.locator('.banner').inner_text() and nb == 36, nb)
+    check('fresh install: baseline banner counts interval tasks only', f'{nb} tasks need a baseline' in page.locator('.banner').inner_text() and nb == FRESH_BASELINE, nb)
     m = S("fetch('manifest.json').then(r => r.json())")
     check('manifest: UnFukt name/short_name + icons + standalone', m['name'] == 'UnFukt' and m['short_name'] == 'UnFukt' and m['display'] == 'standalone' and {'192x192', '512x512'} <= {i['sizes'] for i in m['icons']})
     check('apple-mobile-web-app-title = UnFukt', page.locator('meta[name=apple-mobile-web-app-title]').get_attribute('content') == 'UnFukt')
@@ -200,9 +201,9 @@ with sync_playwright() as p:
         rctx.add_init_script("(() => { if (!sessionStorage.getItem('seeded')) { localStorage.clear(); localStorage.setItem('lifesked_v1', " + json.dumps(json.dumps(fx)) + "); sessionStorage.setItem('seeded', '1'); } })()")
         rp.goto(URL); rp.wait_for_selector('.tiles')
         R = lambda js, arg=None: rp.evaluate(js, arg)
-        check('[real] migration toast shown', 'Household schedule added' in rp.locator('#toast').inner_text())
+        check('[real v1] migration toast shown', 'Household schedule added' in rp.locator('#toast').inner_text())
         st_ = R("JSON.parse(localStorage.getItem('lifesked_v1'))")
-        check('[real] same storage key, migration recorded', st_['migrations'] == ['2026-11-household-v1'] and st_['schemaVersion'] == 2)
+        check('[real v1] same storage key, v2 + v3 migrations recorded', st_['migrations'] == ['2026-11-household-v1', '2026-11-litterrobot-v1'] and st_['schemaVersion'] == 3)
         check('[real] pre-migration safety copy saved', R("localStorage.getItem('lifesked_v1_backup_pre_v2')") == json.dumps(fx))
         by = {t['id']: t for t in st_['tasks']}
         merged = {'Clean bathrooms', 'Full litter box change', 'Clean condenser coils', 'Clean dryer vent duct'}
@@ -213,18 +214,18 @@ with sync_playwright() as p:
         check('[real] all his assets unchanged', all(all(aby[o['id']].get(k) == v for k, v in o.items()) for o in fx['assets']))
         check('[real] deleted starter tasks not re-added', not any(t['title'] in ('Test smoke & CO detectors', 'Pest control treatment', 'Flush water heater', 'Inspect / replace anode rod', 'Clean gutters') for t in st_['tasks']))
         n_real = len(st_['tasks'])
-        check('[real] 49 tasks added (74 total), 6 assets added', n_real == 74 and len(st_['assets']) == 16, f"{n_real}/{len(st_['assets'])}")
+        check('[real v1] 74 tasks, 17 assets (6 household + Litter-Robot 4), PM scoop archived', n_real == 74 and len(st_['assets']) == 17 and [t['title'] for t in st_['archivedTasks']] == ['Scoop litter box (PM)'], f"{n_real}/{len(st_['assets'])}")
         rp.reload(); rp.wait_for_selector('.tiles')
         check('[real] reload: no duplicates, no second migration', R('LifeSked.state.tasks.length') == n_real and len(set(t['title'].lower() for t in R('LifeSked.state.tasks'))) == n_real)
         check('[real] dashboard shows Today card, no daily items in overdue/due soon', rp.locator('.today-card').count() == 1 and rp.locator('#overdue + .card .row', has_text='Scoop litter').count() == 0 and rp.locator('#soon + .card .row', has_text='Make bed').count() == 0)
         check('[real] dashboard Today card lists Saturday towel swap', rp.locator('.today-card .crow', has_text='Towel swap').count() == 1)
-        shot(rp, 'dashboard.png'); shot(rp, 'dashboard-full.png', True)
+        shot(rp, 'v1import-dashboard.png')
         # Today tab
         rp.click('.tabbar [data-tab=today]'); rp.wait_for_selector('.crow')
-        am = rp.locator('.crow', has_text='Scoop litter box (AM)')
-        check('[real] Today: AM + PM sections with routine items', am.count() == 1 and rp.locator('.crow', has_text='Final litter check').count() == 1)
+        am = rp.locator('.crow', has_text='Check Litter-Robot status light')
+        check('[real] Today: AM + PM sections, Litter-Robot check instead of scooping', am.count() == 1 and rp.locator('.crow', has_text='Overnight cat setup').count() == 1 and rp.locator('.crow', has_text='Scoop').count() == 0)
         check('[real] Today: Saturday shows no laundry load (Mon/Wed/Fri only)', rp.locator('.crow', has_text='clothes load').count() == 0)
-        for title in ['Scoop litter box (AM)', 'Refresh water & measure morning feed', 'Make bed', 'Wipe bathroom sink after brushing']:
+        for title in ['Check Litter-Robot status light', 'Refresh water & measure morning feed', 'Make bed', 'Wipe bathroom sink after brushing']:
             rp.locator('.crow', has_text=title).locator('.cbox').click()
         rp.locator('.crow', has_text='Towel swap').locator('.cbox').click()
         check('[real] Today: check-offs recorded', rp.locator('.crow.done').count() == 5 and 'AM4/9' in rp.locator('.prog').first.inner_text().replace(' ', '').replace('\n', '').upper())
@@ -232,18 +233,18 @@ with sync_playwright() as p:
         check('[real] Today: tap again to undo', rp.locator('.crow.done').count() == 4)
         rp.locator('.crow', has_text='Make bed').locator('.cbox').click()
         check('[real] towel swap rolls to next Saturday', R("(() => { const c = LifeSked.ctx; return c.statusOf(c.state.tasks.find(t => t.seedKey === 'hh:we-towels')).nextDue; })()") == '2026-11-28')
-        shot(rp, 'today.png'); shot(rp, 'today-full.png', True)
+        shot(rp, 'v1import-today.png')
         # next day: checklist resets, streak/missed appear
         R("(() => { const s = LifeSked.state; for (const t of s.tasks.filter(t => t.seedKey === 'hh:am-scoop')) { t.startDate = '2026-11-14'; for (const d of ['2026-11-18','2026-11-19','2026-11-20']) t.history.push({id:'x'+d, date:d, meter:null, notes:'', cost:null}); t.history.sort((a,b)=>a.date<b.date?-1:1); } localStorage.setItem('lifesked_v1', JSON.stringify(s)); })()")
         rp.add_init_script("window.__SKED_TODAY__ = '2026-11-22';"); rp.reload(); rp.wait_for_selector('.tiles')
         rp.click('.tabbar [data-tab=today]'); rp.wait_for_selector('.crow')
         check('[real] next day: checklist reset (nothing checked)', rp.locator('.crow.done').count() == 0)
-        check('[real] next day: streak shown subtly', '🔥4' in rp.locator('.crow', has_text='Scoop litter box (AM)').inner_text())
-        check('[real] next day: missed Saturday towel? no (done) — Sunday chores listed', rp.locator('.crow', has_text='Litter box full wash').count() == 1)
+        check('[real] next day: streak shown subtly', '🔥4' in rp.locator('.crow', has_text='Check Litter-Robot status light').inner_text())
+        check('[real] next day (Sun): waste drawer + bowls listed, no litter scrub', rp.locator('.crow', has_text='Empty Litter-Robot waste drawer').count() == 1 and rp.locator('.crow', has_text='Wash food & water bowls').count() == 1 and rp.locator('.crow', has_text='Litter box full wash').count() == 0)
         rp.add_init_script("window.__SKED_TODAY__ = '2026-11-21';"); rp.reload(); rp.wait_for_selector('.tiles')
         rp.click('.tabbar [data-tab=schedule]'); rp.wait_for_selector('.navrow')
         check('[real] schedule week: Mon Nov 23 shows counters micro-clean + clothes load 1', rp.locator('.day', has_text=re.compile('Mon Nov 23', re.I)).locator('.row', has_text='kitchen counters').count() == 1 and rp.locator('.day', has_text=re.compile('Mon Nov 23', re.I)).locator('.row', has_text='clothes load 1').count() == 1)
-        shot(rp, 'schedule-week.png'); shot(rp, 'schedule-week-full.png', True)
+        shot(rp, 'v1import-schedule-week.png')
         # the task form supports the new schedule types
         rp.click('.tabbar [data-tab=assets]'); rp.locator('[data-asset]', has_text='Laundry').click(); rp.wait_for_selector('.sheet [data-newtask]')
         rp.click('.sheet [data-newtask]'); rp.fill('#taskForm [name=title]', 'Test fixed-day task'); rp.select_option('#taskForm [name=type]', 'weekdays')
@@ -261,33 +262,92 @@ with sync_playwright() as p:
         check('[real] re-import does not duplicate', R('LifeSked.state.tasks.length') == n_real)
         check('[real] no JS errors', not rerr, '; '.join(rerr))
         rctx.close()
+
+        # ---- phase B: his phone today = v2 data (migrated Nov 21, used for a week) → v3 Litter-Robot update on Nov 29 ----
+        LR_DAY = '2026-11-29'
+        bctx = new_ctx(); bp = bctx.new_page(); berr = []
+        bp.on('pageerror', lambda e: berr.append(str(e))); bp.on('console', lambda m: m.type == 'error' and berr.append(m.text))
+        bp.goto(URL); bp.wait_for_selector('.tiles')
+        v2raw = bp.evaluate("""fx => { const D = LSData; const s = D.normalize(JSON.parse(JSON.stringify(fx)));
+          D.migrateHousehold(s, '2026-11-21', { added: [], merged: [], skipped: [], assetsAdded: [], archived: [] });
+          const k = key => s.tasks.find(t => t.seedKey === 'hh:' + key);
+          for (const d of ['2026-11-22','2026-11-23','2026-11-24','2026-11-25','2026-11-26','2026-11-27','2026-11-28']) { D.complete(k('am-scoop'), null, { date: d }); D.complete(k('pm-scoop'), null, { date: d }); D.complete(k('am-bed'), null, { date: d }); }
+          D.complete(k('we-litter'), null, { date: '2026-11-22', notes: 'scrubbed + new litter' });
+          D.complete(k('mc-mon'), null, { date: '2026-11-23' });
+          return JSON.stringify(s); }""", fx)
+        v2 = json.loads(v2raw)
+        bctx.add_init_script("(() => { window.__SKED_TODAY__ = '" + LR_DAY + "'; if (!sessionStorage.getItem('seededB')) { localStorage.clear(); localStorage.setItem('lifesked_v1', " + json.dumps(v2raw) + "); sessionStorage.setItem('seededB', '1'); } })()")
+        bp.goto(URL); bp.wait_for_selector('.tiles')
+        B = lambda js, arg=None: bp.evaluate(js, arg)
+        check('[real v2→v3] "Litter-Robot update applied" toast', 'Litter-Robot update applied' in bp.locator('#toast').inner_text(), bp.locator('#toast').inner_text())
+        s3 = B("JSON.parse(localStorage.getItem('lifesked_v1'))")
+        check('[real v2→v3] migration recorded once, schema 3', s3['migrations'] == ['2026-11-household-v1', '2026-11-litterrobot-v1'] and s3['schemaVersion'] == 3)
+        check('[real v2→v3] safety copy of v2 data saved', B("localStorage.getItem('lifesked_v1_backup_pre_2026-11-litterrobot-v1')") == v2raw)
+        by3 = {t['id']: t for t in s3['tasks']}
+        touched = {'hh:we-litter', 'hh:dc-4', 'hh:am-scoop', 'hh:pm-final', 'hh:sup-check', 'hh:pm-scoop'}
+        check('[real v2→v3] every other task unchanged field-for-field', all(o['id'] in by3 and all(by3[o['id']].get(k) == v for k, v in o.items()) for o in v2['tasks'] if o.get('seedKey') not in touched))
+        check('[real v2→v3] all v2 assets unchanged, Litter-Robot 4 added', all(any(a == o for a in s3['assets']) for o in v2['assets']) and len(s3['assets']) == len(v2['assets']) + 1)
+        old = next(t for t in v2['tasks'] if t.get('seedKey') == 'hh:we-litter'); full = by3[old['id']]
+        check('[real v2→v3] Sunday litter wash → "Litter-Robot full clean + litter change", every 2 months, history kept', full['title'] == 'Litter-Robot full clean + litter change' and full['schedule']['every'] == 2 and full['schedule']['unit'] == 'month' and full['history'] == old['history'] and full['lastCompletedAt'] == '2026-11-22')
+        chk = next(t for t in s3['tasks'] if t.get('lrKey') == 'lr:daily-check')
+        check('[real v2→v3] AM scoop → Litter-Robot check, 7-day streak kept', chk['title'].startswith('Check Litter-Robot') and len(chk['history']) == 7)
+        arch = s3['archivedTasks']
+        check('[real v2→v3] PM scoop archived (history kept, hidden)', [a['title'] for a in arch] == ['Scoop litter box (PM)'] and len(arch[0]['history']) == 7)
+        n3 = len(s3['tasks'])
+        check('[real v2→v3] task count unchanged (+drawer −PM scoop)', n3 == len(v2['tasks']), f"{n3} vs {len(v2['tasks'])}")
+        bp.reload(); bp.wait_for_selector('.tiles')
+        check('[real v2→v3] reload: no duplicates', B('LifeSked.state.tasks.length') == n3 and B("LifeSked.state.migrations.length") == 2 and len(set(t['title'].lower() for t in B('LifeSked.state.tasks'))) == n3)
+        check('[real v2→v3] dashboard Today card shows Sunday waste drawer', bp.locator('.today-card .crow', has_text='Empty Litter-Robot waste drawer').count() == 1)
+        shot(bp, 'dashboard.png'); shot(bp, 'dashboard-full.png', True)
+        bp.click('.tabbar [data-tab=today]'); bp.wait_for_selector('.crow')
+        check('[real v2→v3] Today: no scooping items, LR check shows 🔥7', bp.locator('.crow', has_text='Scoop').count() == 0 and '🔥7' in bp.locator('.crow', has_text='Check Litter-Robot status light').inner_text())
+        check('[real v2→v3] Today: PM count is 10 (was 11)', 'PM0/10' in bp.locator('.prog').nth(1).inner_text().replace(' ', '').replace('\n', '').upper(), bp.locator('.prog').nth(1).inner_text())
+        bp.locator('.crow', has_text='Empty Litter-Robot waste drawer').locator('.cbox').click()
+        check('[real v2→v3] drawer check-off rolls to next Sunday', B("(() => { const c = LifeSked.ctx; return c.statusOf(c.state.tasks.find(t => t.lrKey === 'lr:drawer')).nextDue; })()") == '2026-12-06')
+        bp.locator('.crow', has_text='Empty Litter-Robot waste drawer').locator('.cbox').click()
+        shot(bp, 'today.png'); shot(bp, 'today-full.png', True)
+        bp.click('.tabbar [data-tab=schedule]'); bp.wait_for_selector('.navrow')
+        thu = bp.locator('.day', has_text=re.compile('Thu Dec 3', re.I))
+        check('[real v2→v3] schedule week: Sun drawer today, no litter wash', bp.locator('.day', has_text=re.compile('Sun Nov 29', re.I)).locator('.row', has_text='waste drawer').count() == 1 and bp.locator('#view .row', has_text='Litter box full wash').count() == 0)
+        shot(bp, 'schedule-week.png'); shot(bp, 'schedule-week-full.png', True)
+        bp.click('.tabbar [data-tab=assets]'); bp.locator('[data-asset]', has_text='Litter-Robot 4').click(); bp.wait_for_selector('.sheet h3')
+        check('[real v2→v3] Litter-Robot 4 asset lists drawer, full clean, wk-4 wipe', all(bp.locator('.sheet', has_text=x).count() for x in ['Empty Litter-Robot waste drawer', 'Litter-Robot full clean', 'sensor wipe']))
+        shot(bp, 'litter-robot-asset.png')
+        bp.locator('.sheet [data-open]', has_text='Litter-Robot full clean').first.click(); bp.wait_for_selector('.sheet .steps')
+        check('[real v2→v3] full clean shows LR4 steps', bp.locator('.sheet .steps li').count() == 7)
+        shot(bp, 'litter-robot-full-clean.png')
+        check('[real v2→v3] no JS errors', not berr, '; '.join(berr))
+        bctx.close()
     else:
         print('  (skipping real-backup checks: fixture not found)')
 
-    # ================= service-worker update path: v1 build installed, then v2 deployed =================
-    old_dir = tempfile.mkdtemp(); new_files = [f for f in os.listdir(ROOT)]
-    subprocess.run(f'git -C "{ROOT}" archive df29965 | tar -x -C "{old_dir}"', shell=True, check=True)
-    srv2 = subprocess.Popen([sys.executable, '-m', 'http.server', '8766'], cwd=old_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(0.8)
-    try:
-        uctx = browser.new_context(viewport={'width': 390, 'height': 844}); up = uctx.new_page()
-        up.goto('http://localhost:8766/index.html'); up.wait_for_selector('.tiles'); up.evaluate("navigator.serviceWorker.ready")
-        up.wait_for_timeout(500)
-        check('[update] v1 (LifeSKED) installed with service worker', up.title() == 'LifeSKED' and up.evaluate("!!navigator.serviceWorker.controller"))
-        for d in ['index.html', 'sw.js', 'manifest.json', 'css', 'js', 'icons']:
-            src, dst = os.path.join(ROOT, d), os.path.join(old_dir, d)
-            if os.path.isdir(src): shutil.rmtree(dst, ignore_errors=True); shutil.copytree(src, dst)
-            else: shutil.copy(src, dst)
-        up.reload()  # first launch after deploy: old SW serves the old page, the browser fetches the new sw.js
+    # ================= service-worker update path: an installed older build, then this build deployed =================
+    for rev, old_title in [('df29965', 'LifeSKED'), ('90f1263', 'UnFukt')]:
+        old_dir = tempfile.mkdtemp()
+        subprocess.run(f'git -C "{ROOT}" archive {rev} | tar -x -C "{old_dir}"', shell=True, check=True)
+        srv2 = subprocess.Popen([sys.executable, '-m', 'http.server', '8766'], cwd=old_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(0.8)
         try:
-            up.wait_for_function("document.title === 'UnFukt'", timeout=15000)
-            check('[update] new version takes over on the next launch without a manual refresh', True)
-            up.wait_for_timeout(3200)
-            check('[update] "Updated" toast shown and URL cleaned', 'Updated to UnFukt' in up.locator('#toast').inner_text() and 'updated=' not in up.url, up.url)
-        except Exception as ex:
-            check('[update] new version takes over on the next launch without a manual refresh', False, str(ex)[:200])
-        uctx.close()
-    finally:
-        srv2.terminate(); shutil.rmtree(old_dir, ignore_errors=True)
+            uctx = browser.new_context(viewport={'width': 390, 'height': 844}); up = uctx.new_page()
+            up.goto('http://localhost:8766/index.html'); up.wait_for_selector('.tiles'); up.evaluate("navigator.serviceWorker.ready.then(() => 1)")
+            up.wait_for_timeout(500)
+            check(f'[update {rev}] old build installed with service worker', up.title() == old_title and up.evaluate("!!navigator.serviceWorker.controller"))
+            for d in ['index.html', 'sw.js', 'manifest.json', 'css', 'js', 'icons']:
+                src, dst = os.path.join(ROOT, d), os.path.join(old_dir, d)
+                if os.path.isdir(src): shutil.rmtree(dst, ignore_errors=True); shutil.copytree(src, dst)
+                else: shutil.copy(src, dst)
+            up.reload()  # next launch after deploy
+            try:
+                up.wait_for_function("window.LSData && LSData.APP_VERSION === '2.1.0'", timeout=15000)
+                check(f'[update {rev}] v2.1.0 takes over on the next launch without a manual refresh', up.title() == 'UnFukt')
+                try: up.wait_for_function("document.getElementById('toast').textContent.includes('Updated to UnFukt v2.1.0')", timeout=8000)
+                except Exception: pass
+                check(f'[update {rev}] "Updated" toast shown and URL cleaned', 'Updated to UnFukt v2.1.0' in up.evaluate("document.getElementById('toast').textContent") and 'updated=' not in up.url, up.evaluate("document.getElementById('toast').textContent") + ' ' + up.url)
+                check(f'[update {rev}] data kept through the update', up.evaluate("LifeSked.state.tasks.length") > 50 and up.evaluate("LifeSked.state.migrations.includes('2026-11-litterrobot-v1')"))
+            except Exception as ex:
+                check(f'[update {rev}] v2.1.0 takes over on the next launch without a manual refresh', False, str(ex)[:200])
+            uctx.close()
+        finally:
+            srv2.terminate(); shutil.rmtree(old_dir, ignore_errors=True)
     browser.close()
 srv.terminate()
 ok = sum(1 for _, c in results if c); print(f'{ok}/{len(results)} e2e checks passed'); sys.exit(0 if ok == len(results) else 1)

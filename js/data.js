@@ -22,7 +22,7 @@
   const PRIORITIES = ['low', 'normal', 'high', 'critical'];
   const SCHED_TYPES = { time: 'Time interval', meter: 'Meter', hybrid: 'Hybrid (whichever first)', daily: 'Daily (routine)', weekdays: 'Weekly on set days', nweekly: 'Every N weeks on a day', months: 'In set months', one_time: 'One-time' };
   const RULE_TYPES = ['daily', 'weekdays', 'nweekly', 'months'];
-  const APP_NAME = 'UnFukt', APP_VERSION = '2.0.0';
+  const APP_NAME = 'UnFukt', APP_VERSION = '2.1.0';
   const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -300,7 +300,8 @@
       { name: 'Daxter', group: 'pets', icon: '🐈', location: '', status: 'active', meter: null, notes: 'Cat.', tasks: [
         task('Annual vet checkup', T(1, 'year'), { priority: 'high', description: 'Wellness exam and vaccines due.' }),
         task('Flea / heartworm prevention', T(1, 'month'), { priority: 'high' }),
-        task('Full litter box change', T(2, 'week'), { priority: 'low', estMinutes: 15 })
+        task('Litter-Robot full clean + litter change', T(2, 'month'), { estMinutes: 45 }),
+        task('Empty Litter-Robot waste drawer', { type: 'weekdays', days: [0] }, { estMinutes: 3 })
       ] },
       { name: 'Electric bill', group: 'bills', icon: '⚡', location: '', status: 'active', meter: null, notes: '', tasks: [ task('Pay electric bill', T(1, 'month'), { graceDays: 3, priority: 'high' }) ] },
       { name: 'Internet bill', group: 'bills', icon: '📶', location: '', status: 'active', meter: null, notes: '', tasks: [ task('Pay internet bill', T(1, 'month'), { graceDays: 3 }) ] }
@@ -413,10 +414,7 @@
    * four existing tasks that the PDF replaces are converted in place (history, last completion, cost log kept).
    * Skips anything already present (by seed key or same title), so it is idempotent.
    */
-  function migrate(state, today) {
-    today = today || todayISO();
-    state.migrations = Array.isArray(state.migrations) ? state.migrations : [];
-    const report = { added: [], merged: [], skipped: [], assetsAdded: [] };
+  function migrateHousehold(state, today, report) {
     if (state.migrations.includes(MIGRATION_HOUSEHOLD)) return report;
     // Week A / rotation week 1 = the week starting next Monday (or this Monday if today is Monday)
     const mon = mondayOf(today), anchor = mon === today ? mon : addDays(mon, 7);
@@ -432,8 +430,9 @@
       }
       return (assetIds[key] = hit.id);
     };
-    const titles = new Set(state.tasks.map(x => normTitle(x.title)));
-    const keys = new Set(state.tasks.map(x => x.seedKey).filter(Boolean));
+    const known = state.tasks.concat(state.archivedTasks || []); // never re-add something a later migration retired
+    const titles = new Set(known.map(x => normTitle(x.title)));
+    const keys = new Set(known.map(x => x.seedKey).filter(Boolean));
     for (const sp of spec.tasks) {
       const key = 'hh:' + sp.key;
       if (keys.has(key) || titles.has(normTitle(sp.title))) { report.skipped.push(sp.title); continue; }
@@ -458,13 +457,107 @@
       titles.add(normTitle(sp.title)); keys.add(key);
     }
     state.migrations.push(MIGRATION_HOUSEHOLD);
-    state.schemaVersion = 2;
+    state.schemaVersion = Math.max(state.schemaVersion || 0, 2);
+    return report;
+  }
+
+  // ---------- v3: Litter-Robot 4 replaces the manual litter box ----------
+  const MIGRATION_LITTERROBOT = '2026-11-litterrobot-v1';
+  const LR_CLEAN_STEPS = 'Unplug the unit; empty the waste drawer and pull the bag\nDump all litter (bag it; don’t flush)\nLift off the hood/bonnet and remove the globe from the base\nWash the globe and bonnet with warm water + mild unscented dish soap (no bleach, ammonia or citrus cleaners); rinse and dry completely\nWipe the base, step and waste drawer; replace the drawer carbon filter if due\nWipe the curtain sensors (globe entry) and the drawer-full (DFI) sensors with a dry microfiber or cotton swab\nReassemble, refill with clumping clay litter to the fill line, plug in and reset the drawer level (Whisker app)';
+  const LR_DRAWER_STEPS = 'Pull the waste drawer when the Whisker app or light says full (or weekly)\nTie off and toss the bag; fit a new liner over the drawer edges\nShake off any litter on the step / drawer opening\nReset the drawer level in the Whisker app';
+  /**
+   * One-time Litter-Robot migration. Converts the old manual-litter tasks in place (history kept), retires the
+   * manual scoops into state.archivedTasks (history kept, hidden), adds the weekly drawer task once.
+   */
+  function migrateLitterRobot(state, today, report) {
+    if (state.migrations.includes(MIGRATION_LITTERROBOT)) return report;
+    state.archivedTasks = Array.isArray(state.archivedTasks) ? state.archivedTasks : [];
+    const T = (...ts) => ts.map(normTitle);
+    const find = (lrKey, seedKey, titles) => state.tasks.find(x => x.lrKey === lrKey) || (seedKey && state.tasks.find(x => x.seedKey === seedKey)) || state.tasks.find(x => titles.includes(normTitle(x.title)));
+    let lr = state.assets.find(a => ['litter robot 4', 'litter robot'].includes(normTitle(a.name)));
+    if (!lr) {
+      lr = { id: uid(), name: 'Litter-Robot 4', group: 'pets', icon: '🤖', location: '', status: 'active', meter: null, seedKey: 'lr:asset',
+        notes: 'Whisker Litter-Robot 4 (self-cleaning). Weekly: empty the waste drawer. Every 2 months: full clean + litter change. Use clumping clay litter to the fill line; mild unscented soap only.' };
+      state.assets.push(lr); report.assetsAdded.push(lr.name);
+    }
+    const convert = (t, fields) => { t.mergedFrom = { title: t.title, schedule: t.schedule, previous: t.mergedFrom || null }; Object.assign(t, fields); report.merged.push(t.mergedFrom.title + ' → ' + t.title); };
+    const archive = (t, why) => { state.tasks = state.tasks.filter(x => x !== t); state.archivedTasks.push(Object.assign(t, { archivedAt: today, archivedReason: why })); report.archived.push(t.title); };
+
+    // 1. full clean every 2 months — converted from the Sunday litter wash (or the old "Full litter box change"), history kept
+    const oldTitles = T('Litter box full wash + fresh litter', 'Full litter box change');
+    const oldWash = state.tasks.find(x => !x.lrKey && (x.seedKey === 'hh:we-litter' || oldTitles.includes(normTitle(x.title))));
+    let full = find('lr:full-clean', null, T('Litter-Robot full clean + litter change'));
+    const fullFields = { title: 'Litter-Robot full clean + litter change', lrKey: 'lr:full-clean', assetId: lr.id, routine: null,
+      schedule: { type: 'time', every: 2, unit: 'month', meterEvery: null, dueDate: null }, estMinutes: 45, priority: 'normal',
+      description: 'Full disassembly wash of the globe and base, fresh litter, sensor wipe (Whisker LR4 routine maintenance).', steps: LR_CLEAN_STEPS };
+    if (oldWash && !full) { convert(oldWash, fullFields); full = oldWash; }
+    else if (oldWash && full) {
+      // both exist (e.g. fresh install): fold the old task's history into the new one, then retire the old one
+      if (oldWash.history.length) { full.history = full.history.concat(oldWash.history.map(h => Object.assign({}, h, { covers: undefined }))); recalcFromHistory(full); }
+      archive(oldWash, 'Replaced by Litter-Robot full clean');
+    }
+    if (full) {
+      if (full.lrKey !== 'lr:full-clean' || full.assetId !== lr.id) Object.assign(full, { lrKey: 'lr:full-clean', assetId: lr.id });
+      if (!full.steps) full.steps = LR_CLEAN_STEPS;
+      if (!full.description) full.description = fullFields.description;
+      if (!full.estMinutes) full.estMinutes = 45;
+    } else {
+      const nt = Object.assign(task(fullFields.title, fullFields.schedule, { estMinutes: 45, description: fullFields.description, steps: LR_CLEAN_STEPS }), { id: uid(), assetId: lr.id, lrKey: 'lr:full-clean', lastCoveredDue: null });
+      state.tasks.push(nt); report.added.push(nt.title);
+    }
+
+    // 2. weekly waste drawer (Sunday, the old litter-wash day); scheduled from today, no baseline needed
+    let drawer = find('lr:drawer', null, T('Empty Litter-Robot waste drawer'));
+    if (drawer) { Object.assign(drawer, { lrKey: 'lr:drawer', assetId: lr.id }); if (!drawer.steps) drawer.steps = LR_DRAWER_STEPS; if (!drawer.startDate && !drawer.lastCompletedAt) drawer.startDate = today; }
+    else {
+      drawer = Object.assign(task('Empty Litter-Robot waste drawer', { type: 'weekdays', days: [0] }, { estMinutes: 3, description: 'Replace the bag. Weekly, or sooner when the drawer-full light/app says so.', steps: LR_DRAWER_STEPS }),
+        { id: uid(), assetId: lr.id, lrKey: 'lr:drawer', startDate: today, lastCoveredDue: null });
+      state.tasks.push(drawer); report.added.push(drawer.title);
+    }
+
+    // 3. week-4 deep-clean slot: litter-box scrub → light LR4 step/entry/sensor wipe (keeps the 4-week rotation intact)
+    const wk4 = find('lr:wk4', 'hh:dc-4', T('Deep clean Wk 4: deep-scrub litter box + replace under-box mats'));
+    if (wk4 && wk4.lrKey !== 'lr:wk4') convert(wk4, { title: 'Deep clean Wk 4: Litter-Robot step, entry & sensor wipe', lrKey: 'lr:wk4', assetId: lr.id, estMinutes: 5,
+      description: 'Light 5-min wipe between full cleans: step and globe entry, curtain sensors (dry cloth), shake out the mat. The full wash is the 2-month task.', steps: '' });
+
+    // 4. daily routine: no more manual scooping
+    const amScoop = find('lr:daily-check', 'hh:am-scoop', T('Scoop litter box (AM)'));
+    if (amScoop && amScoop.lrKey !== 'lr:daily-check') convert(amScoop, { title: 'Check Litter-Robot status light & litter level', lrKey: 'lr:daily-check',
+      description: 'Glance at the light (blue = ready); top up litter if low; drawer full → empty it.' });
+    const pmScoop = state.tasks.find(x => x.seedKey === 'hh:pm-scoop' || normTitle(x.title) === normTitle('Scoop litter box (PM)'));
+    if (pmScoop) archive(pmScoop, 'Litter-Robot cleans itself');
+    const final = find('lr:overnight', 'hh:pm-final', T('Final litter check & overnight cat setup'));
+    if (final && final.lrKey !== 'lr:overnight') convert(final, { title: 'Overnight cat setup', lrKey: 'lr:overnight', description: 'Water topped off, morning food measured.' });
+
+    // 5. supplies list: litter-box scrubbing → Litter-Robot consumables (only edits the lines that mention them)
+    const sup = state.tasks.find(x => x.seedKey === 'hh:sup-check');
+    if (sup && sup.steps && !/Litter-Robot/.test(sup.steps)) {
+      sup.steps = sup.steps.replace(/litter 1 bag ahead/, 'clumping clay litter 1 bag ahead (Litter-Robot fill line)')
+        .replace(/cat-safe disinfectant 1/, 'Litter-Robot waste drawer liners 1 pack ahead\nLitter-Robot drawer carbon filter 1 spare\nmild unscented dish soap (globe wash) 1');
+      if (!/Litter-Robot/.test(sup.steps)) sup.steps += '\nLitter-Robot waste drawer liners 1 pack ahead\nLitter-Robot drawer carbon filter 1 spare';
+      report.merged.push('Check cleaning & cat supplies (Litter-Robot items)');
+    }
+
+    state.migrations.push(MIGRATION_LITTERROBOT);
+    state.schemaVersion = Math.max(state.schemaVersion || 0, 3);
+    return report;
+  }
+
+  /** Run every pending one-time migration in order. Idempotent. */
+  function migrate(state, today) {
+    today = today || todayISO();
+    state.migrations = Array.isArray(state.migrations) ? state.migrations : [];
+    const report = { added: [], merged: [], skipped: [], assetsAdded: [], archived: [], applied: [] };
+    const before = state.migrations.slice();
+    migrateHousehold(state, today, report);
+    migrateLitterRobot(state, today, report);
+    report.applied = state.migrations.filter(m => !before.includes(m));
     return report;
   }
 
   // ---------- storage ----------
   const KEY = 'lifesked_v1';
-  function blank() { return { version: 1, schemaVersion: 2, migrations: [], settings: { dueSoonDays: 14, dueSoonMeterPct: 15, theme: 'dark' }, assets: [], tasks: [] }; }
+  function blank() { return { version: 1, schemaVersion: 3, migrations: [], settings: { dueSoonDays: 14, dueSoonMeterPct: 15, theme: 'dark' }, assets: [], tasks: [], archivedTasks: [] }; }
   function normalize(s) {
     const b = blank();
     s = s || {};
@@ -474,6 +567,7 @@
     s.assets.forEach(a => { a.status = a.status || 'active'; a.group = a.group || 'other'; if (a.meter) a.meter.log = a.meter.log || []; });
     s.tasks.forEach(t => { t.history = t.history || []; t.schedule = Object.assign({ type: 'time', every: 1, unit: 'year', meterEvery: null, dueDate: null }, t.schedule || {}); });
     s.migrations = Array.isArray(s.migrations) ? s.migrations : [];
+    s.archivedTasks = Array.isArray(s.archivedTasks) ? s.archivedTasks : [];
     s.version = 1; return s;
   }
   /** Load from storage (key lifesked_v1 is kept for existing installs), apply pending migrations, persist. */
@@ -486,15 +580,20 @@
     }
     if (!s) { s = blank(); s.migrations = []; Object.assign(s, buildSeed()); }
     const before = s.migrations.length;
-    if (raw && before === 0) { try { storage.setItem(KEY + '_backup_pre_v2', raw); } catch (_) {} } // safety copy before first migration
     const rep = migrate(s, today);
+    if (raw && rep.applied.length) {
+      // safety copy of the untouched data before each new migration version (never overwritten)
+      const k = KEY + '_backup_pre_' + rep.applied[rep.applied.length - 1];
+      try { if (!storage.getItem(k)) storage.setItem(k, raw); } catch (_) {}
+      if (before === 0) { try { if (!storage.getItem(KEY + '_backup_pre_v2')) storage.setItem(KEY + '_backup_pre_v2', raw); } catch (_) {} }
+    }
     if (!raw || s.migrations.length !== before) save(storage, s);
-    s._lastMigration = rep.added.length || rep.merged.length ? rep : null;
+    s._lastMigration = rep.applied.length && (rep.added.length || rep.merged.length || rep.archived.length) ? rep : null;
     return s;
   }
   function save(storage, s) { const { _lastMigration, ...rest } = s; storage.setItem(KEY, JSON.stringify(rest)); }
 
-  const API = { APP_NAME, APP_VERSION, RULE_TYPES, WD, MON3, MIGRATION_HOUSEHOLD, isRule, isDaily, nextRuleDate, ruleBase, scheduledOn, dailyStats, uncomplete, mondayOf, migrate, householdSpec, normTitle, KEY, GROUPS, ASSET_STATUS, METER_UNITS, PRIORITIES, SCHED_TYPES, STATUS_TEXT, RANK, toISO, parseISO, todayISO, daysBetween, addDays, addInterval,
+  const API = { APP_NAME, APP_VERSION, RULE_TYPES, WD, MON3, MIGRATION_HOUSEHOLD, MIGRATION_LITTERROBOT, migrateHousehold, migrateLitterRobot, isRule, isDaily, nextRuleDate, ruleBase, scheduledOn, dailyStats, uncomplete, mondayOf, migrate, householdSpec, normTitle, KEY, GROUPS, ASSET_STATUS, METER_UNITS, PRIORITIES, SCHED_TYPES, STATUS_TEXT, RANK, toISO, parseISO, todayISO, daysBetween, addDays, addInterval,
     intervalDays, defaultGraceDays, graceDays, defaultGraceMeter, graceMeter, intervalLabel, computeStatus, occurrences, complete, recalcFromHistory, setMeter,
     worst, uid, buildSeed, blank, normalize, load, save, fmtNum, usesTime, usesMeter };
   if (typeof module !== 'undefined' && module.exports) module.exports = API;

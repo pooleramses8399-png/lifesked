@@ -78,12 +78,15 @@ t('occurrences project forward from true next due', () => {
   const o = D.occurrences(mk({ every: 1, unit: 'week' }, { lastCompletedAt: '2026-11-20' }), null, '2026-11-22', '2026-12-31', O);
   assert.deepStrictEqual(o.map(x => x.date), ['2026-11-27', '2026-12-04', '2026-12-11', '2026-12-18', '2026-12-25']);
 });
-t('seed: Challenger at 100,000 mi with hybrid oil change; all tasks start as baseline', () => {
+t('seed: Challenger at 100,000 mi with hybrid oil change; interval tasks start as baseline; Litter-Robot tasks', () => {
   const s = D.buildSeed(); const ch = s.assets.find(a => a.name === '2018 Dodge Challenger');
   assert.strictEqual(ch.meter.value, 100000); assert.strictEqual(ch.group, 'vehicles');
   const oil = s.tasks.find(x => x.title.startsWith('Oil')); assert.strictEqual(oil.schedule.type, 'hybrid'); assert.strictEqual(oil.schedule.meterEvery, 8000);
   assert.ok(s.tasks.find(x => x.title === 'Replace central HVAC filter').schedule.every === 90);
-  assert.ok(s.tasks.every(x => D.computeStatus(x, s.assets.find(a => a.id === x.assetId), O).status === 'baseline'));
+  assert.ok(s.tasks.filter(x => !D.isRule(x)).every(x => D.computeStatus(x, s.assets.find(a => a.id === x.assetId), O).status === 'baseline'));
+  assert.ok(!s.tasks.some(x => /scoop|full litter box change/i.test(x.title)));
+  assert.deepStrictEqual(s.tasks.find(x => x.title === 'Litter-Robot full clean + litter change').schedule, Object.assign({}, s.tasks[0].schedule, { type: 'time', every: 2, unit: 'month', meterEvery: null, dueDate: null }));
+  assert.deepStrictEqual(s.tasks.find(x => x.title === 'Empty Litter-Robot waste drawer').schedule.days, [0]);
 });
 
 // ---------- v2: calendar-rule schedules ----------
@@ -164,13 +167,14 @@ const DELETED = ['Test smoke & CO detectors', 'Pest control treatment', 'Flush w
 let migrated;
 t('migration: adds the household schedule once; idempotent on reload', () => {
   const s = D.normalize(deep(original));
-  const rep = D.migrate(s, today); migrated = s;
+  const rep = D.migrateHousehold(s, today, { added: [], merged: [], skipped: [], assetsAdded: [], archived: [] }); migrated = s;
   assert.strictEqual(rep.merged.length, 4); assert.ok(rep.added.length >= 45, 'added ' + rep.added.length);
   const n = s.tasks.length;
-  const s2 = D.normalize(deep(s)); const rep2 = D.migrate(s2, '2026-12-01');
+  const R0 = () => ({ added: [], merged: [], skipped: [], assetsAdded: [], archived: [] });
+  const s2 = D.normalize(deep(s)); const rep2 = D.migrateHousehold(s2, '2026-12-01', R0());
   assert.strictEqual(rep2.added.length + rep2.merged.length, 0); assert.strictEqual(s2.tasks.length, n);
   // even if the migration flag were lost, nothing duplicates (dedupe by seed key / title)
-  const s3 = D.normalize(deep(s)); s3.migrations = []; const rep3 = D.migrate(s3, today);
+  const s3 = D.normalize(deep(s)); s3.migrations = []; const rep3 = D.migrateHousehold(s3, today, R0());
   assert.strictEqual(rep3.added.length, 0); assert.strictEqual(s3.tasks.length, n);
   const titles = s.tasks.map(x => D.normTitle(x.title)); assert.strictEqual(new Set(titles).size, titles.length, 'no duplicate titles');
 });
@@ -206,5 +210,62 @@ t('migration: daily/fixed-day items start today, no baseline; Week A = Wed Nov 2
   assert.strictEqual(st(k('ld-duvet')).nextDue, '2026-11-25'); assert.strictEqual(st(k('mc-mirror')).nextDue, '2026-11-25');
   assert.strictEqual(st(k('dc-1')).nextDue, '2026-11-24'); assert.strictEqual(st(k('dc-4')).nextDue, '2026-12-17');
   assert.strictEqual(k('am-scoop').routine.slot, 'am'); assert.strictEqual(k('ld-mon').routine.slot, 'pm');
+});
+
+// ---------- v3: Litter-Robot migration on top of his v2 data (phone opened Nov 21, update lands Nov 29) ----------
+const LR_DAY = '2026-11-29';
+const L = (s, key) => s.tasks.find(x => x.lrKey === key);
+let v2, v3, rep3;
+t('v3: converts the old litter tasks in place, archives PM scoop, adds weekly drawer once', () => {
+  v2 = D.normalize(deep(migrated));
+  // a week of real use under v2: PM scoop + AM scoop checked off, Sunday litter wash done
+  const k = key => v2.tasks.find(x => x.seedKey === 'hh:' + key);
+  for (const d of ['2026-11-22', '2026-11-23', '2026-11-24']) { D.complete(k('pm-scoop'), null, { date: d }); D.complete(k('am-scoop'), null, { date: d }); }
+  D.complete(k('we-litter'), null, { date: '2026-11-22', notes: 'scrubbed' });
+  v3 = D.normalize(deep(v2)); rep3 = D.migrate(v3, LR_DAY);
+  assert.deepStrictEqual(rep3.applied, [D.MIGRATION_LITTERROBOT]);
+  assert.deepStrictEqual(rep3.added, ['Empty Litter-Robot waste drawer']); assert.deepStrictEqual(rep3.archived, ['Scoop litter box (PM)']);
+  assert.deepStrictEqual(rep3.assetsAdded, ['Litter-Robot 4']);
+  assert.strictEqual(v3.tasks.length, v2.tasks.length); // +1 drawer, −1 archived
+  assert.ok(!v3.tasks.some(x => /scoop litter|deep-scrub litter|litter box full wash/i.test(x.title)));
+});
+t('v3: full clean = old Sunday wash (same id), every 2 months, history + original LifeSKED history kept', () => {
+  const old = v2.tasks.find(x => x.seedKey === 'hh:we-litter'), full = L(v3, 'lr:full-clean');
+  assert.strictEqual(full.id, old.id); assert.deepStrictEqual(full.history, old.history); assert.strictEqual(full.lastCompletedAt, '2026-11-22');
+  assert.deepStrictEqual([full.schedule.type, full.schedule.every, full.schedule.unit], ['time', 2, 'month']);
+  assert.strictEqual(D.computeStatus(full, null, { today: LR_DAY }).nextDue, '2027-01-22');
+  assert.strictEqual(full.mergedFrom.title, 'Litter box full wash + fresh litter'); assert.strictEqual(full.mergedFrom.previous.title, 'Full litter box change');
+  assert.ok(/curtain sensors/.test(full.steps) && /fill line/.test(full.steps));
+});
+t('v3: drawer weekly on Sunday from today; wk-4 becomes light LR wipe; daily check keeps streak', () => {
+  const dr = L(v3, 'lr:drawer'); assert.deepStrictEqual(dr.schedule.days, [0]); assert.strictEqual(D.computeStatus(dr, null, { today: LR_DAY }).nextDue, LR_DAY);
+  const w4 = L(v3, 'lr:wk4'); assert.strictEqual(w4.title, 'Deep clean Wk 4: Litter-Robot step, entry & sensor wipe'); assert.strictEqual(w4.schedule.weekOffset, 3); assert.strictEqual(w4.estMinutes, 5);
+  const chk = L(v3, 'lr:daily-check'); assert.strictEqual(chk.title, 'Check Litter-Robot status light & litter level'); assert.strictEqual(chk.routine.slot, 'am'); assert.strictEqual(chk.history.length, 3);
+  assert.strictEqual(L(v3, 'lr:overnight').title, 'Overnight cat setup');
+  const arch = v3.archivedTasks.find(x => x.title === 'Scoop litter box (PM)'); assert.strictEqual(arch.history.length, 3); assert.strictEqual(arch.archivedAt, LR_DAY);
+  const sup = v3.tasks.find(x => x.seedKey === 'hh:sup-check'); assert.ok(/waste drawer liners/.test(sup.steps) && !/cat-safe disinfectant/.test(sup.steps));
+});
+t('v3: everything else unchanged; idempotent (flag kept or lost, re-import)', () => {
+  const touched = new Set(['hh:we-litter', 'hh:dc-4', 'hh:am-scoop', 'hh:pm-final', 'hh:sup-check', 'hh:pm-scoop']);
+  const by = new Map(v3.tasks.map(x => [x.id, x]));
+  for (const o of v2.tasks) { if (touched.has(o.seedKey)) continue; const m = by.get(o.id); assert.ok(m, o.title); for (const k of Object.keys(o)) assert.deepStrictEqual(m[k], o[k], o.title + '.' + k); }
+  for (const o of v2.assets) assert.deepStrictEqual(v3.assets.find(a => a.id === o.id), o);
+  const n = v3.tasks.length;
+  const again = D.normalize(deep(v3)); assert.deepStrictEqual(D.migrate(again, '2026-12-05').applied, []); assert.strictEqual(again.tasks.length, n);
+  const lost = D.normalize(deep(v3)); lost.migrations = []; const r = D.migrate(lost, LR_DAY);
+  assert.strictEqual(lost.tasks.length, n); assert.strictEqual(r.added.length, 0); assert.strictEqual(lost.assets.length, v3.assets.length);
+  const titles = lost.tasks.map(x => D.normTitle(x.title)); assert.strictEqual(new Set(titles).size, titles.length);
+});
+t('v3: his original v1 backup goes through v2 + v3 in one load with no duplicates', () => {
+  const s = D.normalize(deep(original)); const r = D.migrate(s, LR_DAY);
+  assert.deepStrictEqual(r.applied, [D.MIGRATION_HOUSEHOLD, D.MIGRATION_LITTERROBOT]);
+  assert.strictEqual(s.tasks.length, 74); assert.strictEqual(s.assets.length, 17);
+  const full = L(s, 'lr:full-clean'); assert.strictEqual(full.id, original.tasks.find(x => x.title === 'Full litter box change').id); assert.strictEqual(full.lastCompletedAt, '2026-10-21');
+});
+t('v3: fresh install (seed + v2 + v3) has exactly one of each Litter-Robot task, no scooping', () => {
+  const s = D.normalize(Object.assign(D.blank(), D.buildSeed())); D.migrate(s, LR_DAY);
+  for (const k of ['lr:full-clean', 'lr:drawer', 'lr:wk4', 'lr:daily-check', 'lr:overnight']) assert.strictEqual(s.tasks.filter(x => x.lrKey === k).length, 1, k);
+  assert.ok(!s.tasks.some(x => /scoop|litter box full wash/i.test(x.title)));
+  assert.strictEqual(s.assets.filter(a => a.name === 'Litter-Robot 4').length, 1);
 });
 console.log(pass + ' unit tests passed');
