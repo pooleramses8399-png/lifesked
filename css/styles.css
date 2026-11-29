@@ -246,6 +246,8 @@ table.wk th.mrc .tt { display: block; font-size: 11.5px; line-height: 1.2; overf
 table.wk tr.s-red th.mrc { box-shadow: inset 3px 0 0 var(--red); } table.wk tr.s-yellow th.mrc { box-shadow: inset 3px 0 0 var(--yellow); }
 table.wk tr.band th { background: var(--band); text-align: left; padding: 6px 10px; font-size: 11.5px; font-weight: 700; color: var(--muted); position: sticky; left: 0; }
 table.wk tr.band th .code { margin-right: 8px; }
+table.wk tr.band th .bl { position: -webkit-sticky; position: sticky; left: 10px; display: inline-block; }
+table.wk.q tr.band th { position: static; }
 table.wk td { text-align: center; height: 44px; }
 table.wk td.today { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .mk { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; font-style: normal; font-family: var(--mono); font-size: 9.5px; font-weight: 800; cursor: pointer; border: 1.5px solid var(--soon); color: var(--soon); background: transparent; }
@@ -253,9 +255,22 @@ table.wk td.today { background: color-mix(in srgb, var(--accent) 7%, transparent
 .mk.done { background: var(--green); border-color: var(--green); color: var(--bg); font-size: 12px; }
 .mk.missed { border-color: var(--red); color: var(--red); background: var(--red-bg); font-size: 12px; }
 .mk.late { background: var(--red); border-color: var(--red); color: #fff; font-size: 12px; }
-table.wk.q th.mrc { width: 120px; }
+/* Quarter: fixed, equal week columns; the grid scrolls sideways with the MRC column pinned. */
+/* explicit width (not max-content): WebKit/iOS Safari sizes max-content tables from the nowrap titles and ignores <col> widths */
+table.wk.q { width: 570px; min-width: 100%; table-layout: fixed; }
+table.wk.q th.mrc { width: 128px; max-width: 128px; }
+table.wk.q col.c-mrc { width: 128px; } table.wk.q col.c-wk { width: 34px; }
+table.wk.q thead th { position: static; height: auto; }
+table.wk.q thead th.mrc { position: sticky; left: 0; z-index: 3; vertical-align: bottom; padding-bottom: 8px; }
+table.wk.q tr.q-months th.q-mon { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 6px 0 4px; border-left: 1px solid var(--line); }
+table.wk.q tr.q-months th.q-mon:first-of-type { border-left: 0; }
+table.wk.q tr.q-weeks th.q-wk { padding: 4px 0 5px; line-height: 1.1; white-space: nowrap; }
+table.wk.q tr.q-weeks th.q-wk b { font-size: 12px; }
+table.wk.q tr.q-weeks th.q-wk span { font-size: 9px; color: var(--faint); letter-spacing: 0; }
 table.wk.q td { height: 34px; }
-table.wk.q thead th span { min-height: 11px; }
+table.wk.q tr.band th { width: auto; }
+.q-note { margin: 10px 4px 0; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
+.q-note .code:last-of-type { margin-right: 4px; }
 .qd { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--soon); vertical-align: middle; cursor: pointer; }
 .qd.proj { border-color: var(--faint); border-style: dashed; } .qd.done { background: var(--green); border-color: var(--green); }
 .qd.missed { background: var(--red-bg); border-color: var(--red); } .qd.late { background: var(--red); border-color: var(--red); }

@@ -10,7 +10,9 @@
 - 🟣 **Needs baseline**: never completed. Enter the date it was last done.
 - ⚪ **Paused**: the asset is Laid Up or Retired
 
-## SKED-style codes (v2.2.0)
+## SKED-style codes (v2.2.0+)
+Quarter view (v2.2.1): 13 equal week columns under a month header row, sideways scroll with the MRC column pinned, opens on the current week; daily & weekly MRCs are hidden there (Week view shows them).
+
 Every asset gets a short code (auto-suggested from its name, editable in the asset form, 2–5 letters/digits, unique), e.g. `CAR`, `LR4`, `DAX`, `HKP`.
 Every task gets an MRC code `<asset> <periodicity>-<n>`, e.g. `CAR S-1` (oil, every 6 mo / 8K mi), `LR4 W-1` (waste drawer, Sundays), `HSE Q-1` (HVAC filter).
 Periodicity codes: D, 3D, W, 2W, 4W, M, 2M, Q, S (6 mo), A, 2A … 10A, meter-only like `100K` (mi) or `25` (hr), hybrids shown as `S/8K`, one-time `OT`.

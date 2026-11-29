@@ -30,6 +30,9 @@
     $('#pane').innerHTML = paneTab ? '<div class="pane-h"><span>' + (ui.tab === 'assets' ? 'Equipment index' : 'Filter schedule') + '</span><button class="btn ghost small" data-closedrawer="1" aria-label="Close">✕</button></div>' + U.tree(ctx, ui.tab === 'assets' ? 'assets' : 'filter') : '';
     const v = $('#view');
     v.innerHTML = ui.tab === 'dashboard' ? U.dashboard(ctx) : ui.tab === 'today' ? U.todayView(ctx) : ui.tab === 'assets' ? U.assets(ctx) : ui.tab === 'schedule' ? U.schedule(ctx) : ui.tab === 'history' ? U.history(ctx) : U.settings(ctx);
+    // Quarter grid: bring the current week into view (with two weeks of context) instead of always starting at week 1.
+    const qw = v.querySelector('.q-wrap'), qt = qw && qw.querySelector('th.q-wk.today'), qm = qw && qw.querySelector('thead th.mrc');
+    if (qt && qm) qw.scrollLeft = Math.max(0, qt.offsetLeft - qm.offsetWidth - 2 * qt.offsetWidth);
     $('#fab').hidden = ui.tab === 'settings' || ui.tab === 'history' || ui.tab === 'today';
   }
 

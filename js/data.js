@@ -22,7 +22,7 @@
   const PRIORITIES = ['low', 'normal', 'high', 'critical'];
   const SCHED_TYPES = { time: 'Time interval', meter: 'Meter', hybrid: 'Hybrid (whichever first)', daily: 'Daily (routine)', weekdays: 'Weekly on set days', nweekly: 'Every N weeks on a day', months: 'In set months', one_time: 'One-time' };
   const RULE_TYPES = ['daily', 'weekdays', 'nweekly', 'months'];
-  const APP_NAME = 'UnFukt', APP_VERSION = '2.2.0';
+  const APP_NAME = 'UnFukt', APP_VERSION = '2.2.1';
   const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 

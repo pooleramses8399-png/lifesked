@@ -196,9 +196,17 @@ with sync_playwright() as p:
     check('filter by asset: only Laundry band shown', len(bands_) == 1 and 'Laundry' in bands_[0], bands_)
     page.click('.filter-row .chipbtn.x'); check('filter cleared', page.locator('#view tr.band').count() > 3)
     page.click('[data-mode=quarter]'); page.wait_for_selector('#view table.wk.q')
-    check('quarter: SKED label 4-26, 13 week columns starting first Monday (Oct 5)', 'QUARTER 4-26' in page.locator('.navrow .lbl').inner_text().upper() and page.locator('#view table.wk.q thead th').count() == 14 and 'Oct 5' in page.locator('.navrow .lbl').inner_text())
-    qrow = page.locator('#view table.wk.q tbody tr', has=page.locator('th.mrc', has_text='Micro-clean: vacuum living room'))
-    check('quarter: weekly chore marked in each remaining week (≥ 5)', qrow.locator('.qd').count() >= 5, qrow.locator('.qd').count())
+    check('quarter: SKED label 4-26, 13 week columns starting first Monday (Oct 5)', 'QUARTER 4-26' in page.locator('.navrow .lbl').inner_text().upper() and page.locator('#view table.wk.q thead th.q-wk').count() == 13 and 'Oct 5' in page.locator('.navrow .lbl').inner_text())
+    check('quarter: month header row OCT 4 · NOV 5 · DEC 4 weeks (spans = 13)', [(x.inner_text().upper(), x.get_attribute('colspan')) for x in page.locator('#view table.wk.q th.q-mon').all()] == [('OCT', '4'), ('NOV', '5'), ('DEC', '4')])
+    wbox = [page.locator('#view table.wk.q th.q-wk').nth(i).bounding_box() for i in range(13)]
+    check('quarter: 13 equal week columns, no overlap (scrolls sideways)', len({round(b['width']) for b in wbox}) == 1 and wbox[0]['width'] >= 30 and all(wbox[i + 1]['x'] >= wbox[i]['x'] + wbox[i]['width'] - 0.5 for i in range(12)) and page.evaluate("(() => { const w = document.querySelector('#view .q-wrap'); return w.scrollWidth > w.clientWidth; })()"), [round(b['width']) for b in wbox])
+    check('quarter: daily & weekly MRCs excluded (no D/W/weekday rows), note shown, no Daily chip', page.locator('#view table.wk.q tbody tr', has=page.locator('th.mrc', has_text='Micro-clean: vacuum living room')).count() == 0 and page.locator('#view table.wk.q tbody tr', has=page.locator('th.mrc', has_text='Make bed')).count() == 0 and all(not re.match(r'^(\d*D|W)-', x) for x in page.locator('#view table.wk.q th.mrc .code').all_inner_texts()) and 'Daily & weekly MRCs hidden' in page.locator('#view .q-note').inner_text() and page.locator('[data-showdaily]').count() == 0)
+    check('quarter: 2W and longer kept (2W duvet, 4W deep clean, Q windows)', all(page.locator('#view table.wk.q th.mrc', has_text=x).count() == 1 for x in ['duvet cover', 'Deep clean Wk 1', 'Interior windows']), page.locator('#view table.wk.q th.mrc').all_inner_texts())
+    check('quarter: opens scrolled so the current week (7) is visible', page.locator('#view th.q-wk.today').inner_text().startswith('7') and page.evaluate("document.querySelector('#view .q-wrap').scrollLeft") > 0 and page.locator('#view th.q-wk.today').bounding_box()['x'] + 34 <= 390)
+    page.evaluate("document.querySelector('#view .q-wrap').scrollLeft = 400"); page.wait_for_timeout(100)
+    mb = page.locator('#view table.wk.q tbody th.mrc').first.bounding_box(); wb = page.locator('#view .q-wrap').bounding_box()
+    check('quarter: MRC column stays pinned when scrolled to the last weeks', abs(mb['x'] - wb['x'] - 1) < 3, (mb['x'], wb['x']))
+    page.evaluate("document.querySelector('#view .q-wrap').scrollLeft = 0")
     shot(page, 'demo-schedule-quarter.png')
     page.click('[data-qnav="1"]'); check('quarter nav → 1-27', 'QUARTER 1-27' in page.locator('.navrow .lbl').inner_text().upper())
     page.click('[data-mode=list]'); page.wait_for_selector('#view .day-h')
@@ -404,6 +412,9 @@ with sync_playwright() as p:
         cp.click('[data-nav="1"]'); rshot(cp, 'schedule-week-next.png'); rshot(cp, 'schedule-week-next-full.png', True)
         check('[current] next week grid: Mon Nov 30 laundry load 1 + kitchen micro-clean; Thu Dec 3 LR4 wk-4? no (wk4 = Dec 24)', 'sched' in (cellmark(cp, 'clothes load 1', 1) or '') and 'sched' in (cellmark(cp, 'kitchen counters', 1) or '') and cellmark(cp, 'Litter-Robot step', 4) is None)
         cp.click('[data-mode=quarter]'); cp.wait_for_selector('#view table.wk.q'); rshot(cp, 'schedule-quarter.png')
+        check('[current] quarter: no daily/weekly rows from his data', all(not re.match(r'^(\d*D|W)-', x) for x in cp.locator('#view table.wk.q tbody th.mrc .code').all_inner_texts()) and cp.locator('#view .q-note').count() == 1)
+        rshot(cp, 'schedule-quarter-full.png', True)
+        cp.evaluate("document.querySelector('#view .q-wrap').scrollLeft = 1e4"); cp.wait_for_timeout(150); rshot(cp, 'schedule-quarter-end.png')
         cp.click('[data-mode=list]'); cp.wait_for_selector('#view .day-h'); rshot(cp, 'schedule-list.png')
         check('[current] no JS errors', not cerr, '; '.join(cerr))
         cctx.close()
@@ -419,13 +430,13 @@ with sync_playwright() as p:
         print('  (skipping current-backup checks: tests/fixtures/ramses-backup-2026-11-29.json not found)')
 
     # ================= service-worker update path: an installed older build, then this build deployed =================
-    for rev, old_title in [('df29965', 'LifeSKED'), ('90f1263', 'UnFukt'), ('d3f215d', 'UnFukt')]:
+    for rev, old_title in [('df29965', 'LifeSKED'), ('90f1263', 'UnFukt'), ('d3f215d', 'UnFukt'), ('1b568d8', 'UnFukt')]:
         old_dir = tempfile.mkdtemp()
         subprocess.run(f'git -C "{ROOT}" archive {rev} | tar -x -C "{old_dir}"', shell=True, check=True)
         srv2 = subprocess.Popen([sys.executable, '-m', 'http.server', '8766'], cwd=old_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(0.8)
         try:
             uctx = browser.new_context(viewport={'width': 390, 'height': 844}); up = uctx.new_page()
-            up.goto('http://localhost:8766/index.html'); up.wait_for_selector('.tiles'); up.evaluate("navigator.serviceWorker.ready.then(() => 1)")
+            up.goto('http://localhost:8766/index.html'); up.wait_for_selector('.tiles, .board-sum'); up.evaluate("navigator.serviceWorker.ready.then(() => 1)")
             up.wait_for_timeout(500)
             check(f'[update {rev}] old build installed with service worker', up.title() == old_title and up.evaluate("!!navigator.serviceWorker.controller"))
             for d in ['index.html', 'sw.js', 'manifest.json', 'css', 'js', 'icons']:
@@ -434,14 +445,14 @@ with sync_playwright() as p:
                 else: shutil.copy(src, dst)
             up.reload()  # next launch after deploy
             try:
-                up.wait_for_function("window.LSData && LSData.APP_VERSION === '2.2.0'", timeout=15000)
-                check(f'[update {rev}] v2.2.0 takes over on the next launch without a manual refresh', up.title() == 'UnFukt')
-                try: up.wait_for_function("document.getElementById('toast').textContent.includes('Updated to UnFukt v2.2.0')", timeout=8000)
+                up.wait_for_function("window.LSData && LSData.APP_VERSION === '2.2.1'", timeout=15000)
+                check(f'[update {rev}] v2.2.1 takes over on the next launch without a manual refresh', up.title() == 'UnFukt')
+                try: up.wait_for_function("document.getElementById('toast').textContent.includes('Updated to UnFukt v2.2.1')", timeout=8000)
                 except Exception: pass
-                check(f'[update {rev}] "Updated" toast shown and URL cleaned', 'Updated to UnFukt v2.2.0' in up.evaluate("document.getElementById('toast').textContent") and 'updated=' not in up.url, up.evaluate("document.getElementById('toast').textContent") + ' ' + up.url)
+                check(f'[update {rev}] "Updated" toast shown and URL cleaned', 'Updated to UnFukt v2.2.1' in up.evaluate("document.getElementById('toast').textContent") and 'updated=' not in up.url, up.evaluate("document.getElementById('toast').textContent") + ' ' + up.url)
                 check(f'[update {rev}] data kept through the update', up.evaluate("LifeSked.state.tasks.length") > 50 and up.evaluate("LifeSked.state.migrations.includes('2026-11-codes-v1')") and up.locator('.board-sum').count() == 1)
             except Exception as ex:
-                check(f'[update {rev}] v2.2.0 takes over on the next launch without a manual refresh', False, str(ex)[:200])
+                check(f'[update {rev}] v2.2.1 takes over on the next launch without a manual refresh', False, str(ex)[:200])
             uctx.close()
         finally:
             srv2.terminate(); shutil.rmtree(old_dir, ignore_errors=True)

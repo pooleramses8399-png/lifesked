@@ -36,6 +36,9 @@
     if (d > 0) return d <= 60 ? 'Due in ' + d + 'd' : 'Due ' + fmt(r.nextDue);
     return -d + 'd overdue';
   }
+  /** Quarter view shows only MRCs at 2W or longer (meter, one-time included); daily & weekly live in the Week view. */
+  function qVisible(t) { return !D.isDaily(t) && D.perRank(D.periodicity(t)) >= 14; }
+
   /** Compact due delta for dense rows: −12d · Today · Fri · 45d · 10mo · 2.5y · 1.2K mi. */
   function delta(r, a) {
     if (r.status === 'baseline') return '<b>set</b><small>baseline</small>';
@@ -275,8 +278,8 @@
     const mode = ui.schedMode;
     let h = '<div class="sched-bar"><div class="seg">' + [['week', 'Week'], ['quarter', 'Quarter'], ['list', 'List']].map(([k, l]) => '<button data-mode="' + k + '" class="' + (mode === k ? 'on' : '') + '">' + l + '</button>').join('') + '</div></div>';
     h += '<div class="filter-row"><button class="chipbtn' + (ui.filter ? ' on' : '') + '" data-drawer="1"><span>☰</span>' + esc(filterLabel(ctx)) + '</button>' + (ui.filter ? '<button class="chipbtn x" data-filter="" aria-label="Clear filter">✕</button>' : '') +
-      (mode !== 'list' ? '<button class="chipbtn' + (ui.showDaily ? ' on' : '') + '" data-showdaily="1"><span class="code xs">D</span>Daily</button>' : '') + '</div>';
-    const list = filtered(ctx).filter(t => ui.showDaily || mode === 'list' ? true : !D.isDaily(t));
+      (mode === 'week' ? '<button class="chipbtn' + (ui.showDaily ? ' on' : '') + '" data-showdaily="1"><span class="code xs">D</span>Daily</button>' : '') + '</div>';
+    const list = filtered(ctx).filter(t => mode === 'quarter' ? qVisible(t) : ui.showDaily || mode === 'list' ? true : !D.isDaily(t));
     if (mode === 'week') {
       const from = D.mondayOf(ui.anchor), to = D.addDays(from, 6);
       h += '<div class="navrow"><button class="btn icon" data-nav="-1" aria-label="Previous week">‹</button><div class="lbl">Week of ' + fmt(from) + '<small>' + fmt(from) + ' – ' + fmt(to) + '</small></div><div><button class="btn small" data-nav="0">Today</button> <button class="btn icon" data-nav="1" aria-label="Next week">›</button></div></div>';
@@ -285,7 +288,7 @@
       let g = '<div class="grid-wrap" data-swipe="week"><table class="wk"><thead><tr><th class="mrc">MRC</th>' + days.map(d => { const dd = D.parseISO(d); return '<th class="' + (d === today ? 'today' : '') + '"><span>' + WDL[dd.getDay()] + '</span><b>' + dd.getDate() + '</b></th>'; }).join('') + '</tr></thead><tbody>';
       const bs = bands(ctx, rows.map(x => x.t));
       for (const b of bs) {
-        g += '<tr class="band"><th colspan="8"><span class="code sm">' + esc(b.a.code) + '</span>' + esc(b.a.name) + '</th></tr>';
+        g += '<tr class="band"><th colspan="8"><span class="bl"><span class="code sm">' + esc(b.a.code) + '</span>' + esc(b.a.name) + '</span></th></tr>';
         for (const t of b.ts) { const m = rows.find(x => x.t === t).m, st = ctx.statusOf(t).status;
           g += '<tr class="s-' + st + '"><th class="mrc" data-open="' + t.id + '"><span class="code xs">' + esc(shortCode(t)) + '</span><span class="tt">' + esc(t.title) + '</span></th>' + days.map(d => '<td class="' + (d === today ? 'today' : '') + '">' + mark(m[d], t, t.id) + '</td>').join('') + '</tr>'; }
       }
@@ -300,15 +303,21 @@
       const end = D.addDays(start, 90);
       const rows = list.map(t => { const m = D.marks(t, ctx.assetOf(t), start, end, Object.assign({ today }, o)); return { t, m }; }).filter(x => Object.keys(x.m).length);
       const wk = (m, ws) => { let best = null; const rank = { done: 5, late: 4, missed: 3, sched: 2, proj: 1 }; for (let i = 0; i < 7; i++) { const v = m[D.addDays(ws, i)]; if (v && (!best || rank[v] > rank[best])) best = v; } return best; };
-      let g = '<div class="grid-wrap"><table class="wk q"><thead><tr><th class="mrc">MRC</th>' + weeks.map((w, i) => { const d = D.parseISO(w); const cur = today >= w && today <= D.addDays(w, 6); return '<th class="' + (cur ? 'today' : '') + '"><span>' + (d.getDate() <= 7 ? MON[d.getMonth()][0] : '') + '</span><b>' + (i + 1) + '</b></th>'; }).join('') + '</tr></thead><tbody>';
+      // Month header row: each month spans the weeks whose Monday falls in it (SKED quarter layout).
+      const months = []; weeks.forEach(w => { const mth = D.parseISO(w).getMonth(); const last = months[months.length - 1]; if (last && last.m === mth) last.n++; else months.push({ m: mth, n: 1 }); });
+      const hidden = filtered(ctx).filter(t => !qVisible(t)).length;
+      let g = '<div class="grid-wrap q-wrap"><table class="wk q"><colgroup><col class="c-mrc">' + weeks.map(() => '<col class="c-wk">').join('') + '</colgroup><thead>' +
+        '<tr class="q-months"><th class="mrc" rowspan="2">MRC</th>' + months.map(x => '<th class="q-mon" colspan="' + x.n + '">' + MON[x.m] + '</th>').join('') + '</tr>' +
+        '<tr class="q-weeks">' + weeks.map((w, i) => { const d = D.parseISO(w); const cur = today >= w && today <= D.addDays(w, 6); return '<th class="q-wk' + (cur ? ' today' : '') + '" title="Week ' + (i + 1) + ' · ' + fmt(w) + '"><b>' + (i + 1) + '</b><span>' + d.getDate() + '</span></th>'; }).join('') + '</tr></thead><tbody>';
       const bs = bands(ctx, rows.map(x => x.t));
       for (const b of bs) {
-        g += '<tr class="band"><th colspan="14"><span class="code sm">' + esc(b.a.code) + '</span>' + esc(b.a.name) + '</th></tr>';
+        g += '<tr class="band"><th colspan="14"><span class="bl"><span class="code sm">' + esc(b.a.code) + '</span>' + esc(b.a.name) + '</span></th></tr>';
         for (const t of b.ts) { const m = rows.find(x => x.t === t).m, st = ctx.statusOf(t).status;
           g += '<tr class="s-' + st + '"><th class="mrc" data-open="' + t.id + '"><span class="code xs">' + esc(shortCode(t)) + '</span><span class="tt">' + esc(t.title) + '</span></th>' + weeks.map(w => { const cur = today >= w && today <= D.addDays(w, 6), k = wk(m, w); return '<td class="' + (cur ? 'today' : '') + '">' + (k ? '<i class="qd ' + k + '" data-open="' + t.id + '"></i>' : '') + '</td>'; }).join('') + '</tr>'; }
       }
       if (!bs.length) g += '<tr><td colspan="14" class="empty">Nothing scheduled this quarter.</td></tr>';
       h += g + '</tbody></table></div>';
+      if (hidden) h += '<p class="q-note"><span class="code xs">D</span><span class="code xs">W</span> Daily &amp; weekly MRCs hidden (' + hidden + ') — see Week view.</p>';
       h += '<div class="wk-sum"><span><i class="qd sched"></i>scheduled</span><span><i class="qd done"></i>accomplished</span><span><i class="qd missed"></i>missed</span><span><i class="qd late"></i>overdue</span><span><i class="qd proj"></i>projected</span></div>';
     } else {
       const a = D.parseISO(ui.anchor), from = D.toISO(new Date(a.getFullYear(), a.getMonth(), 1)), to = D.toISO(new Date(a.getFullYear(), a.getMonth() + 1, 0));
