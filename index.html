@@ -15,12 +15,13 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="manifest" href="manifest.json">
-  <link rel="stylesheet" href="css/styles.css?v=3">
+  <link rel="stylesheet" href="css/styles.css?v=4">
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div>
+      <button id="menuBtn" class="menu" data-drawer="1" aria-label="Open equipment index">☰</button>
+      <div class="brand">
         <div class="app-title">Un<span>Fukt</span></div>
         <div class="app-sub" id="todayLabel"></div>
       </div>
@@ -28,12 +29,16 @@
     </div>
   </header>
 
-  <main id="view"></main>
+  <div class="shell">
+    <aside id="pane" class="pane" aria-label="Equipment index"></aside>
+    <main id="view"></main>
+  </div>
+  <div id="paneBackdrop" class="pane-backdrop"></div>
 
   <button id="fab" class="fab" aria-label="Add">＋</button>
 
   <nav class="tabbar">
-    <button data-tab="dashboard" class="tab active"><span class="tab-ico">◉</span><span>Dashboard</span></button>
+    <button data-tab="dashboard" class="tab active"><span class="tab-ico">◉</span><span>Board</span></button>
     <button data-tab="today" class="tab"><span class="tab-ico">☑︎</span><span>Today</span></button>
     <button data-tab="assets" class="tab"><span class="tab-ico">▤</span><span>Assets</span></button>
     <button data-tab="schedule" class="tab"><span class="tab-ico">▦</span><span>Schedule</span></button>
@@ -45,8 +50,8 @@
   <div id="toast" class="toast" role="status" hidden></div>
   <input type="file" id="importFile" accept="application/json,.json" hidden>
 
-  <script src="js/data.js?v=3"></script>
-  <script src="js/ui.js?v=3"></script>
-  <script src="js/app.js?v=3"></script>
+  <script src="js/data.js?v=4"></script>
+  <script src="js/ui.js?v=4"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>

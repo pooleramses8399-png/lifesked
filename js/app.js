@@ -3,7 +3,7 @@
   'use strict';
   const D = window.LSData, U = window.LSUI, esc = U.esc;
   let state = D.load(localStorage);
-  const ui = { tab: 'dashboard', schedMode: 'week', anchor: D.todayISO(), selDay: null, sheet: null };
+  const ui = { tab: 'dashboard', schedMode: 'week', anchor: D.todayISO(), selDay: null, sheet: null, filter: null, showDaily: false, quarter: null, selAsset: null, treeOpen: new Set(), drawer: false };
 
   const ctx = {
     get state() { return state; }, ui,
@@ -23,6 +23,11 @@
     const today = D.todayISO();
     $('#todayLabel').textContent = U.fmtDay(today) + ', ' + D.parseISO(today).getFullYear();
     document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === ui.tab));
+    const paneTab = ui.tab === 'assets' || ui.tab === 'schedule';
+    document.body.dataset.view = ui.tab; document.body.classList.toggle('has-pane', paneTab);
+    if (!paneTab) ui.drawer = false;
+    document.body.classList.toggle('drawer-open', !!ui.drawer);
+    $('#pane').innerHTML = paneTab ? '<div class="pane-h"><span>' + (ui.tab === 'assets' ? 'Equipment index' : 'Filter schedule') + '</span><button class="btn ghost small" data-closedrawer="1" aria-label="Close">✕</button></div>' + U.tree(ctx, ui.tab === 'assets' ? 'assets' : 'filter') : '';
     const v = $('#view');
     v.innerHTML = ui.tab === 'dashboard' ? U.dashboard(ctx) : ui.tab === 'today' ? U.todayView(ctx) : ui.tab === 'assets' ? U.assets(ctx) : ui.tab === 'schedule' ? U.schedule(ctx) : ui.tab === 'history' ? U.history(ctx) : U.settings(ctx);
     $('#fab').hidden = ui.tab === 'settings' || ui.tab === 'history' || ui.tab === 'today';
@@ -32,7 +37,7 @@
   // ui.sheet = descriptor of the open sheet: ['asset', id] | ['task', id] | ['baseline'] | ['form'].
   // Opening a sheet on top of a detail view pushes that view; Cancel/Done/Save goes back to it.
   ui.stack = [];
-  const isView = d => d && ['asset', 'task', 'baseline'].includes(d[0]);
+  const isView = d => d && ['task', 'baseline'].includes(d[0]);
   function openSheet(html, desc, replace) {
     if (!replace && isView(ui.sheet)) ui.stack.push(ui.sheet);
     const s = $('#sheet'); s.innerHTML = '<div class="grab"></div>' + html; s.hidden = false; $('#sheetBackdrop').hidden = false;
@@ -43,18 +48,23 @@
   function closeSheet() { ui.stack = []; hideSheet(); }
   function back() { const prev = ui.stack.pop(); hideSheet(); if (prev) reopen(prev); }
   function reopen(d) {
-    if (d[0] === 'asset' && state.assets.some(a => a.id === d[1])) openAsset(d[1]);
-    else if (d[0] === 'task' && state.tasks.some(t => t.id === d[1])) openTask(d[1]);
+    if (d[0] === 'task' && state.tasks.some(t => t.id === d[1])) openTask(d[1]);
     else if (d[0] === 'baseline') openBaseline();
     else back();
   }
   function refreshSheet() { if (!isView(ui.sheet)) return; const y = $('#sheet').scrollTop, d = ui.sheet;
-    if (d[0] === 'asset') { const a = state.assets.find(x => x.id === d[1]); if (!a) return back(); openSheet(U.assetDetail(ctx, a), d, true); }
-    else if (d[0] === 'task') { const t = state.tasks.find(x => x.id === d[1]); if (!t) return back(); openSheet(U.taskDetail(ctx, t), d, true); }
+    if (d[0] === 'task') { const t = state.tasks.find(x => x.id === d[1]); if (!t) return back(); openSheet(U.taskDetail(ctx, t), d, true); }
     else openBaseline(true);
     $('#sheet').scrollTop = y; }
   const head = (t, done) => '<div class="sheet-h"><h3>' + esc(t) + '</h3><button class="btn small" type="button" data-close="1">' + (done ? 'Done' : 'Cancel') + '</button></div>';
-  function openAsset(id) { const a = state.assets.find(x => x.id === id); if (a) openSheet(U.assetDetail(ctx, a), ['asset', id]); }
+  /** Assets are pages now (SKED-style index + detail), not sheets. */
+  function openAsset(id) {
+    const a = state.assets.find(x => x.id === id); if (!a) return;
+    closeSheet(); ui.tab = 'assets'; ui.selAsset = id; ui.drawer = false;
+    ui.treeOpen.delete('-g:' + a.group); ui.treeOpen.add('a:' + id);
+    render(); window.scrollTo(0, 0);
+  }
+  function setDrawer(open) { ui.drawer = open; document.body.classList.toggle('drawer-open', open); }
   function openTask(id) { const t = state.tasks.find(x => x.id === id); if (t) openSheet(U.taskDetail(ctx, t), ['task', id]); }
   const child = h => openSheet(h);
 
@@ -93,8 +103,10 @@
   function openAssetForm(id) {
     const a = id ? state.assets.find(x => x.id === id) : { name: '', group: 'home', icon: '', location: '', status: 'active', meter: null, notes: '' };
     let h = head(id ? 'Edit asset' : 'New asset') + '<form id="assetForm">' +
-      '<div class="grid2 icon-name"><label class="field"><span>Icon</span><input name="icon" value="' + esc(a.icon) + '" maxlength="4" placeholder="🔧" class="center"></label>' +
-      '<label class="field"><span>Name</span><input name="name" required value="' + esc(a.name) + '" placeholder="e.g. Car, Daxter, Electric bill"></label></div>' +
+      '<div class="grid3 icon-name"><label class="field"><span>Icon</span><input name="icon" value="' + esc(a.icon) + '" maxlength="4" placeholder="🔧" class="center"></label>' +
+      '<label class="field"><span>Name</span><input name="name" id="assetName" required value="' + esc(a.name) + '" placeholder="e.g. Car, Daxter, Electric bill"></label>' +
+      '<label class="field"><span>Code</span><input name="code" id="assetCode" class="mono center" maxlength="5" autocapitalize="characters" value="' + esc(a.code || '') + '" placeholder="' + esc(D.suggestCode(a)) + '"></label></div>' +
+      '<p class="hint">Code: 2–5 letters/digits, used in MRC codes like <span class="code xs">' + esc((a.code || D.suggestCode(a)) + ' M-1') + '</span>. Leave blank to auto-generate.</p>' +
       '<div class="grid2"><label class="field"><span>Group</span><select name="group">' + D.GROUPS.map(g => opt(g.id, g.icon + ' ' + g.name, a.group)).join('') + '</select></label>' +
       '<label class="field"><span>Status</span><select name="status">' + Object.entries(D.ASSET_STATUS).map(([k, l]) => opt(k, l, a.status)).join('') + '</select></label></div>' +
       '<label class="field"><span>Location</span><input name="location" value="' + esc(a.location) + '" placeholder="optional"></label>' +
@@ -105,12 +117,18 @@
       '<button class="btn primary block" type="submit">Save asset</button>' +
       (id ? '<div class="actions"><button type="button" class="btn danger" data-delasset="' + id + '">Delete asset</button></div>' : '') + '</form>';
     child(h);
+    $('#assetName').addEventListener('input', e => { $('#assetCode').placeholder = D.suggestCode({ name: e.target.value, group: $('#assetForm [name=group]').value }); });
     $('#assetForm').addEventListener('submit', e => {
       e.preventDefault(); const f = new FormData(e.target), unit = f.get('meterUnit'), mv = f.get('meterValue');
+      const want = D.cleanCode(f.get('code'));
+      if (f.get('code').trim() && want.length < 2) { alert('Code needs 2–5 letters or digits.'); return; }
+      if (want && state.assets.some(x => x !== a && x.code === want)) { alert('Code ' + want + ' is already used by ' + state.assets.find(x => x !== a && x.code === want).name + '.'); return; }
       Object.assign(a, { name: f.get('name').trim(), icon: f.get('icon').trim() || U.group(f.get('group')).icon, group: f.get('group'), status: f.get('status'), location: f.get('location').trim(), notes: f.get('notes') });
       if (!unit) a.meter = null;
       else { const before = a.meter ? a.meter.value : null; a.meter = Object.assign(a.meter || { log: [] }, { unit }); if (mv !== '' && Number(mv) !== before) D.setMeter(a, mv); else a.meter.value = before ?? 0; }
       if (!id) { a.id = D.uid(); state.assets.push(a); }
+      a.code = D.uniqueCode(state, a, want || (id && a.code) || '');
+      D.ensureCodes(state);
       back(); if (!id) openAsset(a.id); commit(id ? 'Asset saved' : 'Asset added');
     });
   }
@@ -171,6 +189,7 @@
       if (D.isRule(t) && !t.startDate && !t.lastCompletedAt) t.startDate = D.todayISO();
       if (t.schedule.type === 'nweekly' && (t.schedule.weekOffset || 0) >= t.schedule.every) t.schedule.weekOffset = 0;
       if (!id) { t.id = D.uid(); state.tasks.push(t); }
+      D.ensureCodes(state);
       back(); if (!id) openTask(t.id); commit(id ? 'Task saved' : 'Task added');
     });
   }
@@ -217,11 +236,19 @@
 
   // ---------- events ----------
   document.addEventListener('click', e => {
-    const el = e.target.closest('button, [data-open], [data-asset], [data-day], #sheetBackdrop'); if (!el) return;
+    const el = e.target.closest('button, [data-open], [data-asset], [data-day], [data-twist], [data-selasset], [data-filter], #sheetBackdrop, #paneBackdrop'); if (!el) return;
     const d = el.dataset;
     if (el.id === 'sheetBackdrop') return closeSheet();
+    if (el.id === 'paneBackdrop' || d.closedrawer) return setDrawer(false);
     if (d.close) return back();
-    if (el.classList.contains('tab')) { ui.tab = d.tab; closeSheet(); render(); window.scrollTo(0, 0); return; }
+    if (d.drawer) return setDrawer(!ui.drawer);
+    if (d.twist) { if (ui.treeOpen.has(d.twist)) ui.treeOpen.delete(d.twist); else ui.treeOpen.add(d.twist); return render(); }
+    if (d.selasset) { ui.selAsset = d.selasset; ui.treeOpen.add('a:' + d.selasset); ui.drawer = false; render(); window.scrollTo(0, 0); return; }
+    if (d.filter !== undefined) { const [k, v] = d.filter.split(':'); ui.filter = !d.filter ? null : k === 'a' ? { a: v } : { g: v }; ui.drawer = false; return render(); }
+    if (d.showdaily) { ui.showDaily = !ui.showDaily; return render(); }
+    if (d.more) { ui[d.more] = !ui[d.more]; return render(); }
+    if (d.qnav !== undefined) { const n = Number(d.qnav), cur = ui.quarter || U.quarterOf(D.todayISO()); if (n === 0) ui.quarter = null; else { const k = cur.y * 4 + cur.q + n; ui.quarter = { y: Math.floor(k / 4), q: k % 4 }; } return render(); }
+    if (el.classList.contains('tab')) { if (d.tab === 'assets' && ui.tab === 'assets') ui.selAsset = null; ui.tab = d.tab; closeSheet(); render(); window.scrollTo(0, 0); return; }
     if (d.toggle) return toggleToday(d.toggle);
     if (d.moreoverdue) { ui.showAllOverdue = !ui.showAllOverdue; return render(); }
     if (d.tabgo) { ui.tab = d.tabgo; closeSheet(); render(); window.scrollTo(0, 0); return; }
@@ -234,13 +261,13 @@
     if (d.newasset) { if (ui.sheet && ui.sheet[0] === 'form') hideSheet(); return openAssetForm(); }
     if ('newtask' in d) { if (ui.sheet && ui.sheet[0] === 'form') hideSheet(); return openTaskForm(null, d.newtask || null); }
     if (d.deltask) { if (confirm('Delete this task and its history?')) { const t = state.tasks.find(x => x.id === d.deltask); state.tasks = state.tasks.filter(x => x.id !== d.deltask); back(); commit('Task deleted'); } return; }
-    if (d.delasset) { const n = state.tasks.filter(t => t.assetId === d.delasset).length; if (confirm('Delete this asset' + (n ? ' and its ' + n + ' task(s)' : '') + '?')) { state.assets = state.assets.filter(a => a.id !== d.delasset); state.tasks = state.tasks.filter(t => t.assetId !== d.delasset); back(); commit('Asset deleted'); } return; }
+    if (d.delasset) { const n = state.tasks.filter(t => t.assetId === d.delasset).length; if (confirm('Delete this asset' + (n ? ' and its ' + n + ' task(s)' : '') + '?')) { state.assets = state.assets.filter(a => a.id !== d.delasset); state.tasks = state.tasks.filter(t => t.assetId !== d.delasset); if (ui.selAsset === d.delasset) ui.selAsset = null; if (ui.filter && ui.filter.a === d.delasset) ui.filter = null; back(); commit('Asset deleted'); } return; }
     if (d.delhist) { const [tid, hid] = d.delhist.split('|'), t = state.tasks.find(x => x.id === tid); if (t && confirm('Delete this history entry?')) { t.history = t.history.filter(x => x.id !== hid); D.recalcFromHistory(t); commit('Entry deleted'); } return; }
-    if (d.mode) { ui.schedMode = d.mode; ui.selDay = null; ui.anchor = D.todayISO(); return render(); }
+    if (d.mode) { ui.schedMode = d.mode; ui.selDay = null; ui.anchor = D.todayISO(); ui.quarter = null; return render(); }
     if (d.nav !== undefined) {
       const n = Number(d.nav);
       if (n === 0) ui.anchor = D.todayISO();
-      else if (ui.schedMode === 'week') ui.anchor = D.addDays(ui.anchor, 7 * n);
+      else if (ui.schedMode === 'week') ui.anchor = D.addDays(D.mondayOf(ui.anchor), 7 * n);
       else ui.anchor = D.addInterval(ui.anchor.slice(0, 8) + '01', ui.schedMode === 'month' ? n : 3 * n, 'month');
       ui.selDay = null; return render();
     }
@@ -251,7 +278,7 @@
     if (el.id === 'fab') return ui.tab === 'assets' || ui.tab === 'dashboard' ? openAddMenu() : openTaskForm();
     if (el.id === 'exportBtn') return exportJSON();
     if (el.id === 'importBtn') return $('#importFile').click();
-    if (el.id === 'starterBtn') { const s = D.buildSeed(); state.assets.push(...s.assets); state.tasks.push(...s.tasks); return commit('Starter set added'); }
+    if (el.id === 'starterBtn') { const s = D.buildSeed(); state.assets.push(...s.assets); state.tasks.push(...s.tasks); D.ensureCodes(state); return commit('Starter set added'); }
     if (el.id === 'resetBtn') { if (confirm('Erase all assets, tasks, and history on this device? Export a backup first if unsure.')) { state = D.blank(); commit('All data erased'); } return; }
   });
   document.addEventListener('change', e => {
@@ -259,8 +286,20 @@
     if (e.target.id === 'setSoon') { state.settings.dueSoonDays = Math.max(0, Number(e.target.value) || 0); commit('Saved'); }
     if (e.target.id === 'setSoonPct') { state.settings.dueSoonMeterPct = Math.min(100, Math.max(0, Number(e.target.value) || 0)); commit('Saved'); }
   });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { ui.anchor = ui.anchor < D.todayISO() && ui.schedMode === 'week' ? D.todayISO() : ui.anchor; render(); } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeSheet(); setDrawer(false); } });
+  // swipe: from the left edge opens the index drawer; swiping the drawer left closes it; swiping the week grid changes week
+  let sw = null;
+  document.addEventListener('touchstart', e => { const p = e.touches[0]; sw = { x: p.clientX, y: p.clientY, edge: p.clientX < 22 && document.body.classList.contains('has-pane'), inPane: !!e.target.closest('#pane'), grid: e.target.closest('[data-swipe]') }; }, { passive: true });
+  document.addEventListener('touchend', e => {
+    if (!sw) return; const p = e.changedTouches[0], dx = p.clientX - sw.x, dy = Math.abs(p.clientY - sw.y);
+    if (dy < 40 && Math.abs(dx) > 50) {
+      if (sw.edge && dx > 0 && !ui.drawer) setDrawer(true);
+      else if (sw.inPane && dx < 0 && ui.drawer) setDrawer(false);
+      else if (sw.grid && !ui.drawer && ui.tab === 'schedule' && ui.schedMode === 'week') { ui.anchor = D.addDays(D.mondayOf(ui.anchor), dx < 0 ? 7 : -7); render(); }
+    }
+    sw = null;
+  }, { passive: true });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
 
   render();
   if (state._lastMigration) {

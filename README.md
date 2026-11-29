@@ -10,6 +10,13 @@
 - 🟣 **Needs baseline**: never completed. Enter the date it was last done.
 - ⚪ **Paused**: the asset is Laid Up or Retired
 
+## SKED-style codes (v2.2.0)
+Every asset gets a short code (auto-suggested from its name, editable in the asset form, 2–5 letters/digits, unique), e.g. `CAR`, `LR4`, `DAX`, `HKP`.
+Every task gets an MRC code `<asset> <periodicity>-<n>`, e.g. `CAR S-1` (oil, every 6 mo / 8K mi), `LR4 W-1` (waste drawer, Sundays), `HSE Q-1` (HVAC filter).
+Periodicity codes: D, 3D, W, 2W, 4W, M, 2M, Q, S (6 mo), A, 2A … 10A, meter-only like `100K` (mi) or `25` (hr), hybrids shown as `S/8K`, one-time `OT`.
+Numbers are stable: a task keeps its number unless you change its periodicity or asset; new tasks take the next number (gaps are never reused).
+Codes are added by the one-time `2026-11-codes-v1` migration, which only adds `asset.code` and `task.mrc` and changes nothing else.
+
 ## Schedule types
 - Interval types: `time` (every N days/weeks/months/years), `meter` (every N miles/km/hours/cycles), `hybrid` (whichever comes first), `one_time`
 - Calendar types (v2): `daily` (shows on the Today AM/PM checklist), `weekdays` (weekly on set days, e.g. Mon/Wed/Fri), `nweekly` (every N weeks on a day, with an anchor and a week offset for Week A/B and the 4-week rotation), `months` (due by the end of each listed month, e.g. quarterly)

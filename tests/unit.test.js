@@ -1,6 +1,7 @@
 // Run: node tests/unit.test.js
 const assert = require('assert');
 const D = require('../js/data.js');
+const fs = require('fs'), path = require('path');
 let pass = 0; const t = (name, fn) => { fn(); pass++; console.log('  ✓ ' + name); };
 const today = '2026-11-21';
 const O = { today, dueSoonDays: 14, dueSoonMeterPct: 15 };
@@ -157,7 +158,6 @@ t('scheduledOn respects startDate', () => {
 });
 
 // ---------- v2: household migration against Ramses' real backup ----------
-const fs = require('fs');
 const FIX = process.env.FIXTURE || require('path').join(__dirname, 'fixtures', 'ramses-backup-2026-11-21.json');
 if (!fs.existsSync(FIX)) { console.log('  (skipping migration fixture tests: ' + FIX + ' not found; fixture is private and git-ignored)'); console.log(pass + ' unit tests passed'); process.exit(0); }
 const original = JSON.parse(fs.readFileSync(FIX, 'utf8'));
@@ -223,7 +223,7 @@ t('v3: converts the old litter tasks in place, archives PM scoop, adds weekly dr
   for (const d of ['2026-11-22', '2026-11-23', '2026-11-24']) { D.complete(k('pm-scoop'), null, { date: d }); D.complete(k('am-scoop'), null, { date: d }); }
   D.complete(k('we-litter'), null, { date: '2026-11-22', notes: 'scrubbed' });
   v3 = D.normalize(deep(v2)); rep3 = D.migrate(v3, LR_DAY);
-  assert.deepStrictEqual(rep3.applied, [D.MIGRATION_LITTERROBOT]);
+  assert.deepStrictEqual(rep3.applied, [D.MIGRATION_LITTERROBOT, D.MIGRATION_CODES]);
   assert.deepStrictEqual(rep3.added, ['Empty Litter-Robot waste drawer']); assert.deepStrictEqual(rep3.archived, ['Scoop litter box (PM)']);
   assert.deepStrictEqual(rep3.assetsAdded, ['Litter-Robot 4']);
   assert.strictEqual(v3.tasks.length, v2.tasks.length); // +1 drawer, −1 archived
@@ -249,7 +249,7 @@ t('v3: everything else unchanged; idempotent (flag kept or lost, re-import)', ()
   const touched = new Set(['hh:we-litter', 'hh:dc-4', 'hh:am-scoop', 'hh:pm-final', 'hh:sup-check', 'hh:pm-scoop']);
   const by = new Map(v3.tasks.map(x => [x.id, x]));
   for (const o of v2.tasks) { if (touched.has(o.seedKey)) continue; const m = by.get(o.id); assert.ok(m, o.title); for (const k of Object.keys(o)) assert.deepStrictEqual(m[k], o[k], o.title + '.' + k); }
-  for (const o of v2.assets) assert.deepStrictEqual(v3.assets.find(a => a.id === o.id), o);
+  for (const o of v2.assets) { const { code, ...rest } = v3.assets.find(a => a.id === o.id); assert.deepStrictEqual(rest, o); assert.ok(/^[A-Z0-9]{2,5}$/.test(code)); }
   const n = v3.tasks.length;
   const again = D.normalize(deep(v3)); assert.deepStrictEqual(D.migrate(again, '2026-12-05').applied, []); assert.strictEqual(again.tasks.length, n);
   const lost = D.normalize(deep(v3)); lost.migrations = []; const r = D.migrate(lost, LR_DAY);
@@ -258,7 +258,7 @@ t('v3: everything else unchanged; idempotent (flag kept or lost, re-import)', ()
 });
 t('v3: his original v1 backup goes through v2 + v3 in one load with no duplicates', () => {
   const s = D.normalize(deep(original)); const r = D.migrate(s, LR_DAY);
-  assert.deepStrictEqual(r.applied, [D.MIGRATION_HOUSEHOLD, D.MIGRATION_LITTERROBOT]);
+  assert.deepStrictEqual(r.applied, [D.MIGRATION_HOUSEHOLD, D.MIGRATION_LITTERROBOT, D.MIGRATION_CODES]);
   assert.strictEqual(s.tasks.length, 74); assert.strictEqual(s.assets.length, 17);
   const full = L(s, 'lr:full-clean'); assert.strictEqual(full.id, original.tasks.find(x => x.title === 'Full litter box change').id); assert.strictEqual(full.lastCompletedAt, '2026-10-21');
 });
@@ -267,5 +267,74 @@ t('v3: fresh install (seed + v2 + v3) has exactly one of each Litter-Robot task,
   for (const k of ['lr:full-clean', 'lr:drawer', 'lr:wk4', 'lr:daily-check', 'lr:overnight']) assert.strictEqual(s.tasks.filter(x => x.lrKey === k).length, 1, k);
   assert.ok(!s.tasks.some(x => /scoop|litter box full wash/i.test(x.title)));
   assert.strictEqual(s.assets.filter(a => a.name === 'Litter-Robot 4').length, 1);
+});
+
+// ---------- v4: SKED codes (asset short code + MRC code + periodicity) on his CURRENT backup (Nov 29) ----------
+const CUR = path.join(__dirname, 'fixtures', 'ramses-backup-2026-11-29.json');
+if (fs.existsSync(CUR)) {
+  const cur = JSON.parse(fs.readFileSync(CUR, 'utf8'));
+  let c4;
+  t('codes: his Nov 29 backup gets only the codes migration; nothing else changes', () => {
+    c4 = D.normalize(deep(cur)); const r = D.migrate(c4, '2026-11-29');
+    assert.deepStrictEqual(r.applied, [D.MIGRATION_CODES]); assert.strictEqual(c4.schemaVersion, 4);
+    assert.deepStrictEqual(r.added.concat(r.merged, r.archived, r.assetsAdded), []);
+    const strip = (x, k) => { const { [k]: _, ...rest } = x; return rest; };
+    const orig = D.normalize(deep(cur));
+    assert.deepStrictEqual(c4.tasks.map(x => strip(x, 'mrc')), orig.tasks);
+    assert.deepStrictEqual(c4.assets.map(x => strip(x, 'code')), orig.assets);
+    assert.deepStrictEqual(c4.archivedTasks, orig.archivedTasks); assert.deepStrictEqual(c4.settings, orig.settings);
+  });
+  t('codes: asset codes from names (CAR, HSE, DAX, LR4, HLTH, TTH, ELEC, NET…), unique', () => {
+    const code = n => c4.assets.find(a => a.name === n).code;
+    assert.deepStrictEqual(['2018 Dodge Challenger', 'House', 'Daxter', 'Litter-Robot 4', 'Me — health', 'Teeth', 'Electric bill', 'Internet bill', 'Housekeeping', 'Laundry', 'Refrigerator', 'Water heater'].map(code),
+      ['CAR', 'HSE', 'DAX', 'LR4', 'HLTH', 'TTH', 'ELEC', 'NET', 'HKP', 'LDRY', 'FRG', 'WH']);
+    assert.strictEqual(new Set(c4.assets.map(a => a.code)).size, c4.assets.length);
+  });
+  t('codes: MRC codes = asset code + periodicity + sequence; periodicity codes from schedules', () => {
+    const T = n => c4.tasks.find(x => x.title === n), A = x => c4.assets.find(a => a.id === x.assetId);
+    const mc = n => D.mrcCode(T(n), A(T(n))), per = n => D.periodicity(T(n));
+    assert.strictEqual(mc('Oil & filter change'), 'CAR S-1'); assert.strictEqual(per('Oil & filter change'), 'S/8K'); assert.strictEqual(D.perDetail(T('Oil & filter change'), A(T('Oil & filter change'))), 'mi');
+    assert.strictEqual(mc('Tire rotation & pressure check'), 'CAR S-2');
+    assert.strictEqual(mc('Spark plugs'), 'CAR 100K-1'); assert.strictEqual(per('Engine coolant service'), '10A/150K');
+    assert.strictEqual(mc('Brake fluid flush'), 'CAR 3A-2'); assert.strictEqual(per('Brake fluid flush'), '3A');
+    assert.strictEqual(mc('Replace central HVAC filter'), 'HSE Q-1'); // every 90 days
+    assert.strictEqual(mc('Eye exam'), 'HLTH 2A-1');
+    assert.strictEqual(mc('Empty Litter-Robot waste drawer'), 'LR4 W-1'); assert.strictEqual(D.perDetail(T('Empty Litter-Robot waste drawer')), 'Su');
+    assert.strictEqual(mc('Litter-Robot full clean + litter change'), 'LR4 2M-1');
+    assert.strictEqual(mc('Deep clean Wk 4: Litter-Robot step, entry & sensor wipe'), 'LR4 4W-1');
+    assert.strictEqual(per('Bathroom mirror (Week A)'), '2W'); assert.strictEqual(D.perDetail(T('Bathroom mirror (Week A)')), 'W A');
+    assert.strictEqual(per('Oven deep-clean (self-clean or manual)'), 'Q'); assert.strictEqual(per('Make bed'), 'D'); assert.strictEqual(mc('Pay electric bill'), 'ELEC M-1');
+    assert.strictEqual(per('Empty robot vacuum bin'), '3D');
+    // every code unique
+    const all = c4.tasks.map(x => D.mrcCode(x, A(x))); assert.strictEqual(new Set(all).size, all.length);
+  });
+  t('codes: idempotent; reload/rerun keep numbers; flag lost → same codes', () => {
+    const snap = JSON.stringify(c4);
+    const again = D.normalize(deep(c4)); D.migrate(again, '2026-12-01'); assert.strictEqual(JSON.stringify(again), snap);
+    const lost = D.normalize(deep(c4)); lost.migrations = lost.migrations.filter(m => m !== D.MIGRATION_CODES); D.migrate(lost, '2026-12-01');
+    assert.deepStrictEqual(lost.tasks.map(x => x.mrc), c4.tasks.map(x => x.mrc)); assert.deepStrictEqual(lost.assets.map(x => x.code), c4.assets.map(x => x.code));
+  });
+  t('codes: editing a schedule renumbers only that task; new tasks take the next free number', () => {
+    const s = D.normalize(deep(c4)), T = n => s.tasks.find(x => x.title === n);
+    const before = s.tasks.map(x => x.mrc && x.mrc.per + '-' + x.mrc.n);
+    T('Wiper blades').schedule = Object.assign({}, T('Wiper blades').schedule, { every: 6, unit: 'month' }); D.ensureCodes(s);
+    assert.deepStrictEqual([T('Wiper blades').mrc.per, T('Wiper blades').mrc.n], ['S', 3]);
+    s.tasks.forEach((x, i) => { if (x.title !== 'Wiper blades') assert.strictEqual(x.mrc.per + '-' + x.mrc.n, before[i]); });
+    const car = s.assets.find(a => a.code === 'CAR');
+    s.tasks.push({ id: 'n1', assetId: car.id, title: 'Insurance renewal', schedule: { type: 'time', every: 1, unit: 'year' }, history: [] }); D.ensureCodes(s);
+    assert.strictEqual(D.mrcCode(s.tasks.find(x => x.id === 'n1'), car), 'CAR A-5'); // next after the highest; freed A-2 is not reused
+  });
+}
+t('codes: periodicity table + code suggestions + uniqueness', () => {
+  const P = sc => D.periodicity({ schedule: sc });
+  assert.deepStrictEqual([P({ type: 'daily' }), P({ type: 'weekdays', days: [1, 3, 5] }), P({ type: 'weekdays', days: [0, 1, 2, 3, 4, 5, 6] }), P({ type: 'nweekly', every: 2 }), P({ type: 'nweekly', every: 1 }),
+    P({ type: 'months', months: [0, 3, 6, 9] }), P({ type: 'months', months: [0, 6] }), P({ type: 'months', months: [4] }), P({ type: 'months', months: [0,1,2,3,4,5,6,7,8,9,10,11] }),
+    P({ type: 'time', every: 1, unit: 'month' }), P({ type: 'time', every: 2, unit: 'month' }), P({ type: 'time', every: 18, unit: 'month' }), P({ type: 'time', every: 24, unit: 'month' }), P({ type: 'time', every: 10, unit: 'year' }),
+    P({ type: 'time', every: 14, unit: 'day' }), P({ type: 'time', every: 182, unit: 'day' }), P({ type: 'one_time' }), P({ type: 'meter', meterEvery: 1500 }), P({ type: 'hybrid', every: 6, unit: 'month', meterEvery: 8000 })],
+    ['D', 'W', 'D', '2W', 'W', 'Q', 'S', 'A', 'M', 'M', '2M', '18M', '2A', '10A', '2W', 'S', 'OT', '1.5K', 'S/8K']);
+  assert.strictEqual(D.perDetail({ schedule: { type: 'weekdays', days: [5, 1, 3] } }), 'M W F');
+  assert.deepStrictEqual(['Lawn mower', 'Clark', 'Phone bill', 'Kia Soul'].map((n, i) => D.suggestCode({ name: n, group: i === 3 ? 'vehicles' : 'other' })), ['LM', 'CLA', 'PHN', 'CAR']);
+  const s = { assets: [{ name: 'Car A', group: 'vehicles' }, { name: 'Car B', group: 'vehicles' }], tasks: [] }; D.ensureCodes(s);
+  assert.deepStrictEqual(s.assets.map(a => a.code), ['CAR', 'CAR2']);
 });
 console.log(pass + ' unit tests passed');

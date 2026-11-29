@@ -22,7 +22,7 @@
   const PRIORITIES = ['low', 'normal', 'high', 'critical'];
   const SCHED_TYPES = { time: 'Time interval', meter: 'Meter', hybrid: 'Hybrid (whichever first)', daily: 'Daily (routine)', weekdays: 'Weekly on set days', nweekly: 'Every N weeks on a day', months: 'In set months', one_time: 'One-time' };
   const RULE_TYPES = ['daily', 'weekdays', 'nweekly', 'months'];
-  const APP_NAME = 'UnFukt', APP_VERSION = '2.1.0';
+  const APP_NAME = 'UnFukt', APP_VERSION = '2.2.0';
   const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -551,13 +551,153 @@
     const before = state.migrations.slice();
     migrateHousehold(state, today, report);
     migrateLitterRobot(state, today, report);
+    migrateCodes(state, today, report);
     report.applied = state.migrations.filter(m => !before.includes(m));
     return report;
   }
 
+
+  // ---------- SKED-style codes: asset short code + MRC code (e.g. CAR S-1) + periodicity code ----------
+  const CODE_DICT = [
+    [/litter.?robot\s*(\d)?/, m => 'LR' + (m[1] || '')], [/water heater/, 'WH'], [/fridge|refrigerator/, 'FRG'], [/dryer/, 'DRY'], [/washer|washing machine/, 'WSH'],
+    [/gutter|exterior|yard/, 'EXT'], [/teeth|dental|dentist/, 'TTH'], [/health|medical|doctor/, 'HLTH'], [/electric|power bill/, 'ELEC'], [/internet|wi-?fi/, 'NET'],
+    [/phone|cell/, 'PHN'], [/rent|mortgage/, 'RENT'], [/insurance/, 'INS'], [/housekeeping/, 'HKP'], [/laundry/, 'LDRY'], [/purifier/, 'AIR'],
+    [/vacuum/, 'VAC'], [/supplies/, 'SUP'], [/hvac|a\/c|air condition/, 'HVAC'], [/^(the |my )?(house|home)$/, 'HSE'], [/water bill|water & sewer|sewer/, 'H2O'], [/hurricane|emergency/, 'EMRG']
+  ];
+  const STOP = new Set(['the', 'my', 'me', 'and', 'of', 'a', 'an', 'bill', 'bills']);
+  /** Suggested short code from an asset name (2–5 chars, A–Z/0–9). */
+  function suggestCode(asset) {
+    const name = String(asset.name || '').toLowerCase().trim();
+    for (const [re, v] of CODE_DICT) { const m = name.match(re); if (m) return typeof v === 'function' ? v(m) : v; }
+    if (asset.group === 'vehicles') return 'CAR';
+    const words = name.replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(w => w && !STOP.has(w));
+    if (!words.length) return 'AST';
+    if (words.length === 1) return words[0].slice(0, words[0].length <= 4 ? 4 : 3).toUpperCase();
+    return words.slice(0, 4).map(w => /^\d+$/.test(w) ? w : w[0]).join('').toUpperCase().slice(0, 5);
+  }
+  const cleanCode = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+  /** Unique code for an asset among the others (appends 2, 3… on collision). */
+  function uniqueCode(state, asset, want) {
+    const base = cleanCode(want) || cleanCode(suggestCode(asset)) || 'AST';
+    const taken = new Set(state.assets.filter(a => a !== asset && a.code).map(a => a.code));
+    if (!taken.has(base)) return base;
+    for (let i = 2; i < 100; i++) { const c = base.slice(0, 4) + i; if (!taken.has(c)) return c; }
+    return base;
+  }
+  const kfmt = n => { n = Number(n) || 0; if (n >= 1000) { const k = n / 1000; return (Number.isInteger(k) ? k : +k.toFixed(1)) + 'K'; } return String(n); };
+  const DAY_LTR = ['Su', 'M', 'Tu', 'W', 'Th', 'F', 'Sa'];
+  /** Time interval → SKED periodicity (D, W, 2W, M, 2M, Q, S, A, 3A, 18M …). */
+  function timePer(every, unit) {
+    const n = Math.max(1, Number(every) || 1);
+    if (unit === 'day') { if (n === 1) return 'D'; if (n % 7 === 0) return timePer(n / 7, 'week'); if (n === 30 || n === 31) return 'M'; if (n >= 89 && n <= 92) return 'Q'; if (n >= 180 && n <= 184) return 'S'; if (n === 365) return 'A'; return n + 'D'; }
+    if (unit === 'week') { if (n === 1) return 'W'; if (n === 13) return 'Q'; if (n === 26) return 'S'; if (n === 52) return 'A'; return n + 'W'; }
+    if (unit === 'month') { if (n === 1) return 'M'; if (n === 3) return 'Q'; if (n === 6) return 'S'; if (n % 12 === 0) return n === 12 ? 'A' : (n / 12) + 'A'; return n + 'M'; }
+    if (unit === 'year') return n === 1 ? 'A' : n + 'A';
+    return n + unit[0].toUpperCase();
+  }
+  /** Periodicity code shown in the pill, e.g. D, W, 2W, Q, S/8K, 100K, OT. */
+  function periodicity(t) {
+    const s = t.schedule || {};
+    switch (s.type) {
+      case 'daily': return 'D';
+      case 'weekdays': return (s.days || []).length === 7 ? 'D' : 'W';
+      case 'nweekly': { const n = Math.max(1, Number(s.every) || 1); return n === 1 ? 'W' : n + 'W'; }
+      case 'months': { const k = (s.months || []).length; if (!k) return 'R'; const m = 12 / k; return m === 1 ? 'M' : m === 3 ? 'Q' : m === 6 ? 'S' : m === 12 ? 'A' : Number.isInteger(m) ? m + 'M' : k + '/Y'; }
+      case 'one_time': return 'OT';
+      case 'meter': return kfmt(s.meterEvery);
+      case 'hybrid': return timePer(s.every, s.unit) + '/' + kfmt(s.meterEvery);
+      default: return timePer(s.every, s.unit);
+    }
+  }
+  /** Extra detail beside the periodicity: weekday letters, Week A/B, rotation week, meter unit. */
+  function perDetail(t, asset) {
+    const s = t.schedule || {};
+    if (s.type === 'weekdays' && (s.days || []).length < 7) return (s.days || []).slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map(d => DAY_LTR[d]).join(' ');
+    if (s.type === 'nweekly') { const n = Math.max(1, Number(s.every) || 1), off = Number(s.weekOffset) || 0; return DAY_LTR[Number(s.day) || 0] + (n === 2 ? ' ' + 'AB'[off % 2] : n > 2 ? ' wk' + (off + 1) : ''); }
+    if (s.type === 'daily' && t.routine && t.routine.slot) return t.routine.slot.toUpperCase();
+    if ((s.type === 'meter' || s.type === 'hybrid') && asset && asset.meter) return ({ miles: 'mi', km: 'km', hours: 'hr', cycles: 'cyc' })[asset.meter.unit] || asset.meter.unit;
+    return '';
+  }
+  /** The periodicity token used in the MRC code (hybrid uses its time part: oil change S/8K → CAR S-1). */
+  const mrcPer = t => t.schedule && t.schedule.type === 'hybrid' ? timePer(t.schedule.every, t.schedule.unit) : periodicity(t);
+  /**
+   * Fill in missing codes (additive only): asset.code, and task.mrc = { per, n, assetId }.
+   * A task keeps its number unless its periodicity or asset changed or the number collides.
+   */
+  function ensureCodes(state) {
+    let changed = 0;
+    for (const a of state.assets) if (!a.code || cleanCode(a.code) !== a.code || state.assets.some(b => b !== a && b.code === a.code && state.assets.indexOf(b) < state.assets.indexOf(a))) { a.code = uniqueCode(state, a, a.code); changed++; }
+    const used = new Map();
+    const key = (aid, per) => aid + '|' + per;
+    const keep = [], redo = [];
+    for (const t of state.tasks) {
+      const per = mrcPer(t);
+      if (t.mrc && t.mrc.per === per && t.mrc.assetId === t.assetId && Number.isInteger(t.mrc.n) && t.mrc.n > 0) keep.push(t); else redo.push(t);
+    }
+    for (const t of keep) { const k = key(t.assetId, t.mrc.per); const set = used.get(k) || new Set(); if (set.has(t.mrc.n)) { redo.push(t); continue; } set.add(t.mrc.n); used.set(k, set); }
+    for (const t of state.tasks.filter(x => redo.includes(x))) {
+      const per = mrcPer(t), k = key(t.assetId, per), set = used.get(k) || new Set();
+      const n = set.size ? Math.max(...set) + 1 : 1; // never reuse a gap, so an old code keeps meaning one task
+      set.add(n); used.set(k, set); t.mrc = { per, n, assetId: t.assetId }; changed++;
+    }
+    return changed;
+  }
+  /** Full MRC-style code, e.g. "CAR S-1". */
+  function mrcCode(t, asset) { const per = t.mrc ? t.mrc.per : mrcPer(t), n = t.mrc ? t.mrc.n : '?'; return ((asset && asset.code) || '???') + ' ' + per + '-' + n; }
+  /** Sort key ≈ interval in days: D < W < 2W < M < Q < S < A < 3A …, then meter-only, then one-time. */
+  function perRank(per) {
+    per = String(per).split('/')[0];
+    const base = { D: 1, W: 7, M: 30.4, Q: 91, S: 182, A: 365 };
+    const m = per.match(/^(\d*)([DWMQSA])$/); if (m) return (Number(m[1]) || 1) * base[m[2]];
+    if (/K$/.test(per)) return 1e5 + parseFloat(per);
+    if (per === 'OT') return 1e7; if (per === 'R') return 1e8;
+    return 1e6;
+  }
+  const MIGRATION_CODES = '2026-11-codes-v1';
+  /** v4: give every asset a short code and every task an MRC number. Touches nothing else. */
+  function migrateCodes(state, today, report) {
+    report = report || {};
+    if (state.migrations.includes(MIGRATION_CODES)) return report;
+    ensureCodes(state);
+    state.migrations.push(MIGRATION_CODES);
+    state.schemaVersion = Math.max(state.schemaVersion || 0, 4);
+    return report;
+  }
+  /** SKED weekly-schedule marks for [from, to]: { date: 'done' | 'sched' | 'missed' | 'late' | 'proj' }. */
+  function marks(t, asset, from, to, opts) {
+    opts = opts || {}; const today = opts.today || todayISO(); const out = {};
+    const r = computeStatus(t, asset, opts);
+    const hist = t.history || [];
+    for (const e of hist) if (e.date >= from && e.date <= to) out[e.date] = 'done';
+    if (r.status === 'paused') return out;
+    if (isRule(t)) {
+      const g = isDaily(t) ? 0 : graceDays(t);
+      for (let d = from; d <= to; d = addDays(d, 1)) {
+        if (!scheduledOn(t, d) || out[d]) continue;
+        if (d >= today) { out[d] = 'sched'; continue; }
+        const ok = hist.some(e => e.covers === d || (e.date >= addDays(d, -coverWindow(t, d)) && e.date <= addDays(d, g)));
+        if (!ok) out[d] = 'missed';
+      }
+      return out;
+    }
+    if (!r.nextDue || r.status === 'done') return out;
+    if (r.nextDue < today) {
+      if (r.nextDue >= from && r.nextDue <= to && !out[r.nextDue]) out[r.nextDue] = 'missed';
+      if (today >= from && today <= to && !out[today]) out[today] = 'late';
+      return out;
+    }
+    let d = r.nextDue, i = 0;
+    while (d && d <= to && i < 400) {
+      if (d >= from && !out[d]) out[d] = i === 0 ? 'sched' : 'proj';
+      if (t.schedule.type === 'one_time') break;
+      d = addInterval(d, t.schedule.every, t.schedule.unit); i++;
+    }
+    return out;
+  }
+
   // ---------- storage ----------
   const KEY = 'lifesked_v1';
-  function blank() { return { version: 1, schemaVersion: 3, migrations: [], settings: { dueSoonDays: 14, dueSoonMeterPct: 15, theme: 'dark' }, assets: [], tasks: [], archivedTasks: [] }; }
+  function blank() { return { version: 1, schemaVersion: 4, migrations: [], settings: { dueSoonDays: 14, dueSoonMeterPct: 15, theme: 'dark' }, assets: [], tasks: [], archivedTasks: [] }; }
   function normalize(s) {
     const b = blank();
     s = s || {};
@@ -583,7 +723,7 @@
     const rep = migrate(s, today);
     if (raw && rep.applied.length) {
       // safety copy of the untouched data before each new migration version (never overwritten)
-      const k = KEY + '_backup_pre_' + rep.applied[rep.applied.length - 1];
+      const k = KEY + '_backup_pre_' + rep.applied[0]; // the raw data is from before the first migration applied now
       try { if (!storage.getItem(k)) storage.setItem(k, raw); } catch (_) {}
       if (before === 0) { try { if (!storage.getItem(KEY + '_backup_pre_v2')) storage.setItem(KEY + '_backup_pre_v2', raw); } catch (_) {} }
     }
@@ -593,7 +733,7 @@
   }
   function save(storage, s) { const { _lastMigration, ...rest } = s; storage.setItem(KEY, JSON.stringify(rest)); }
 
-  const API = { APP_NAME, APP_VERSION, RULE_TYPES, WD, MON3, MIGRATION_HOUSEHOLD, MIGRATION_LITTERROBOT, migrateHousehold, migrateLitterRobot, isRule, isDaily, nextRuleDate, ruleBase, scheduledOn, dailyStats, uncomplete, mondayOf, migrate, householdSpec, normTitle, KEY, GROUPS, ASSET_STATUS, METER_UNITS, PRIORITIES, SCHED_TYPES, STATUS_TEXT, RANK, toISO, parseISO, todayISO, daysBetween, addDays, addInterval,
+  const API = { APP_NAME, APP_VERSION, MIGRATION_CODES, migrateCodes, ensureCodes, suggestCode, uniqueCode, cleanCode, periodicity, perDetail, mrcPer, mrcCode, perRank, timePer, marks, coverWindow, RULE_TYPES, WD, MON3, MIGRATION_HOUSEHOLD, MIGRATION_LITTERROBOT, migrateHousehold, migrateLitterRobot, isRule, isDaily, nextRuleDate, ruleBase, scheduledOn, dailyStats, uncomplete, mondayOf, migrate, householdSpec, normTitle, KEY, GROUPS, ASSET_STATUS, METER_UNITS, PRIORITIES, SCHED_TYPES, STATUS_TEXT, RANK, toISO, parseISO, todayISO, daysBetween, addDays, addInterval,
     intervalDays, defaultGraceDays, graceDays, defaultGraceMeter, graceMeter, intervalLabel, computeStatus, occurrences, complete, recalcFromHistory, setMeter,
     worst, uid, buildSeed, blank, normalize, load, save, fmtNum, usesTime, usesMeter };
   if (typeof module !== 'undefined' && module.exports) module.exports = API;
